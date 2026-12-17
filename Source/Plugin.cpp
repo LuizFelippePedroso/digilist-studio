@@ -1,4 +1,4 @@
-// DigiList Studio - fase 4: humanizacao, gender e mixagem
+// DigiList Studio - fase 5: modos Scalic, Chromatic, Chordal, Pitch Correct e Vocoder
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Harmonizer.h"
 
@@ -48,7 +48,8 @@ static APVTS::ParameterLayout createLayout()
                             "Dorian", "Harmonic Minor", "Melodic Minor" }, 0));
     const auto percent = juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f);
     const juce::StringArray intervals { "Oitava abaixo", "6a abaixo", "5a abaixo", "4a abaixo", "3a abaixo",
-                                        "Unissono", "3a acima", "4a acima", "5a acima", "6a acima", "Oitava acima" };
+                                        "Unissono", "3a acima", "4a acima", "5a acima", "6a acima", "Oitava acima",
+                                        "2 oitavas abaixo", "2 oitavas acima" };
     layout.add (std::make_unique<Float> (juce::ParameterID { "lead", 1 }, "Sua voz", percent, 100.0f));
     layout.add (std::make_unique<Float> (juce::ParameterID { "voice", 1 }, "Harmonias", percent, 80.0f));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "corr", 1 }, "Correcao", false));
@@ -85,6 +86,28 @@ static APVTS::ParameterLayout createLayout()
             else
                 layout.add (std::make_unique<Float> (pid, name, juce::NormalisableRange<float> (e.min, e.max, e.step), start));
         }
+    layout.add (std::make_unique<Choice> (juce::ParameterID { "mode", 1 }, "Modo",
+        juce::StringArray { "Scalic", "Chromatic", "Chordal", "Pitch Correct", "Vocoder (MIDI)" }, 0));
+    layout.add (std::make_unique<Choice> (juce::ParameterID { "chroot", 1 }, "Acorde", noteNames(), 0));
+    layout.add (std::make_unique<Choice> (juce::ParameterID { "chtype", 1 }, "Tipo de acorde",
+        juce::StringArray { "Major", "Major 7th", "Minor", "Minor 7th", "Dominant 7th", "Minor 7th b5",
+                            "Diminished 7th", "Augmented 7th", "Suspended", "Suspended 7th" }, 0));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "porta", 1 }, "Portamento",
+        juce::NormalisableRange<float> (0.0f, 10.0f, 1.0f), 0.0f));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "bend", 1 }, "Pitch Bend",
+        juce::NormalisableRange<float> (0.0f, 12.0f, 1.0f), 2.0f));
+
+    juce::StringArray semitones;
+    for (int s = -24; s <= 24; ++s) semitones.add ((s > 0 ? "+" : "") + juce::String (s) + " semitons");
+    const juce::StringArray chordSteps { "4a nota abaixo", "3a nota abaixo", "2a nota abaixo", "1a nota abaixo",
+                                         "1a nota acima", "2a nota acima", "3a nota acima", "4a nota acima" };
+    const int startSemi[] = { 4, 7, -5, -12 }, startChord[] = { 4, 5, 3, 1 };
+    for (int v = 0; v < 4; ++v)
+    {
+        const auto name = "Voz " + juce::String (v + 1);
+        layout.add (std::make_unique<Choice> (juce::ParameterID { id ("semi", v), 1 }, name + " semitons", semitones, startSemi[v] + 24));
+        layout.add (std::make_unique<Choice> (juce::ParameterID { id ("chd", v), 1 }, name + " nota do acorde", chordSteps, startChord[v]));
+    }
     return layout;
 }
 
@@ -112,18 +135,25 @@ public:
         dryPos = 0;
         corrMix = 0.0f;
         for (auto& g : gains) g = {};
+        held.fill (-1);
+        wheel = 0.0f;
     }
 
     void releaseResources() override {}
 
-    void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override
+    void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
     {
         juce::ScopedNoDenormals noDenormals;
         const auto value = [this] (const juce::String& name) { return params.getRawParameterValue (name)->load(); };
         harmonizer.setKey ((int) value ("key"), (int) value ("scale"));
         harmonizer.setSpeed (value ("speed") * 0.01f);
         const float lead = value ("lead") * 0.01f, master = value ("voice") * 0.01f;
-        const float corrTarget = value ("corr") > 0.5f ? 1.0f : 0.0f;
+        const auto mode = static_cast<digi::Mode> ((int) value ("mode"));
+        harmonizer.setMode (mode);
+        harmonizer.setChord ((int) value ("chroot"), (int) value ("chtype"));
+        harmonizer.setPortamento (value ("porta"));
+        const float bendRange = value ("bend");
+        const float corrTarget = (value ("corr") > 0.5f || mode == digi::Mode::pitchCorrect) ? 1.0f : 0.0f;
 
         const int channels = juce::jmin (2, buffer.getNumChannels());
         float target[4][2];
@@ -134,6 +164,10 @@ public:
             const float g = gender == 0 ? 0.0f : value (gender == 1 ? "g1" : "g2") * 0.01f;
             digi::VoiceSettings s;
             s.interval = (int) get ("int");
+            s.semitones = (int) get ("semi") - 24;
+            const int chordIndex = (int) get ("chd");
+            s.chordStep = chordIndex < 4 ? chordIndex - 4 : chordIndex - 3;
+            s.enabled = value (id ("on", v)) > 0.5f;
             s.detune = get ("det");           s.detuneRandom = get ("detr");
             s.pitchRandom = (int) get ("prnd");
             s.vibType = (int) get ("vtyp");   s.vibDepth = get ("vdep");
@@ -143,7 +177,7 @@ public:
             s.attackMs = get ("att");         s.releaseMs = get ("rel");
             s.formant = std::pow (2.0f, g * 5.0f / 12.0f);
             harmonizer.setVoice (v, s);
-            const float level = value (id ("on", v)) > 0.5f ? value (id ("lvl", v)) * 0.01f * master : 0.0f;
+            const float level = (value (id ("on", v)) > 0.5f || mode == digi::Mode::vocoder) ? value (id ("lvl", v)) * 0.01f * master : 0.0f;
             const float angle = (value (id ("pan", v)) + 50.0f) * 0.01f * juce::MathConstants<float>::halfPi;
             target[v][0] = channels == 1 ? level : level * std::cos (angle) * juce::MathConstants<float>::sqrt2;
             target[v][1] = level * std::sin (angle) * juce::MathConstants<float>::sqrt2;
@@ -157,8 +191,14 @@ public:
             leadGain[1] *= std::sin (leadAngle) * juce::MathConstants<float>::sqrt2;
         }
 
+        auto event = midi.begin();
         for (int i = 0; i < buffer.getNumSamples(); ++i)
         {
+            for (; event != midi.end() && (*event).samplePosition <= i; ++event)
+                handleMidi ((*event).getMessage());
+            for (int v = 0; v < 4; ++v) harmonizer.setMidiNote (v, held[(size_t) v]);
+            harmonizer.setBend (wheel * bendRange);
+
             float mono = 0.0f;
             for (int c = 0; c < channels; ++c) mono += buffer.getSample (c, i);
             const auto f = harmonizer.process (mono / (float) juce::jmax (1, channels));
@@ -183,6 +223,7 @@ public:
         }
         sungNote = harmonizer.getSungNote();
         for (int v = 0; v < 4; ++v) voiceNotes[v] = harmonizer.getVoiceNote (v);
+        correctedNote = harmonizer.getCorrectedNote();
     }
     using AudioProcessor::processBlock;
 
@@ -190,7 +231,7 @@ public:
     bool hasEditor() const override { return true; }
 
     const juce::String getName() const override { return "DigiList Studio"; }
-    bool acceptsMidi() const override { return false; }
+    bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
 
@@ -212,10 +253,27 @@ public:
     }
 
     APVTS params;
-    std::atomic<int> sungNote { -1 };
+    std::atomic<int> sungNote { -1 }, correctedNote { -1 };
     std::atomic<int> voiceNotes[4] { -1, -1, -1, -1 };
 
 private:
+    // Vocoder: cada tecla presa ocupa uma voz (no maximo 4)
+    void handleMidi (const juce::MidiMessage& m)
+    {
+        if (m.isNoteOn())
+        {
+            auto slot = std::find (held.begin(), held.end(), -1);
+            if (slot == held.end()) { slot = held.begin() + next; next = (next + 1) % 4; }
+            *slot = m.getNoteNumber();
+        }
+        else if (m.isNoteOff())  std::replace (held.begin(), held.end(), m.getNoteNumber(), -1);
+        else if (m.isPitchWheel()) wheel = (float) (m.getPitchWheelValue() - 8192) / 8192.0f;
+        else if (m.isAllNotesOff() || m.isAllSoundOff()) held.fill (-1);
+    }
+
+    std::array<int, 4> held { -1, -1, -1, -1 };
+    int next = 0;
+    float wheel = 0.0f;
     digi::Harmonizer harmonizer;
     std::vector<float> dry[2];
     size_t dryPos = 0;
@@ -230,6 +288,11 @@ public:
     {
         combo (keyBox, "key");
         combo (scaleBox, "scale");
+        combo (modeBox, "mode");
+        combo (rootBox, "chroot");
+        combo (typeBox, "chtype");
+        bar (porta, "porta");
+        bar (bendSlider, "bend");
         toggle (corr, "corr", "Correcao de afinacao");
         knob (speed, "speed");
         knob (lead, "lead");
@@ -241,6 +304,8 @@ public:
         {
             toggle (on[v], id ("on", v), "Voz " + juce::String (v + 1));
             combo (interval[v], id ("int", v));
+            combo (semi[v], id ("semi", v));
+            combo (chord[v], id ("chd", v));
             knob (level[v], id ("lvl", v));
             knob (pan[v], id ("pan", v));
 
@@ -257,7 +322,8 @@ public:
         }
         tabs[0].setToggleState (true, juce::dontSendNotification);
         showPage();
-        setSize (720, 640);
+        showMode();
+        setSize (720, 684);
         startTimerHz (30);
     }
 
@@ -271,28 +337,36 @@ public:
         g.drawText ("DigiList Studio", lcd.withHeight (30), juce::Justification::centred);
 
         juce::String notes = noteText (owner.sungNote) + "  > ";
-        for (int v = 0; v < 4; ++v)
-            notes << "  " << (on[v].getToggleState() ? noteText (owner.voiceNotes[v]) : juce::String ("."));
+        const int mode = modeBox.getSelectedItemIndex();
+        if (mode == 3)
+            notes << "  " << noteText (owner.correctedNote);
+        else
+            for (int v = 0; v < 4; ++v)
+                notes << "  " << (on[v].getToggleState() || mode == 4 ? noteText (owner.voiceNotes[v]) : juce::String ("."));
         g.setFont (juce::Font (juce::FontOptions (30.0f, juce::Font::bold)));
         g.drawText (notes, lcd.withTrimmedTop (25), juce::Justification::centred);
 
         g.setColour (juce::Colour (0xffc62828));
         for (int v = 0; v < 4; ++v)
-            g.drawRoundedRectangle ((float) (20 + v * 172), 200.0f, 164.0f, 162.0f, 6.0f, 1.5f);
+            g.drawRoundedRectangle ((float) (20 + v * 172), 244.0f, 164.0f, 162.0f, 6.0f, 1.5f);
 
         g.setColour (juce::Colour (0xffc0c0c0));
         g.setFont (juce::Font (juce::FontOptions (13.0f)));
         const char* top[] = { "Velocidade", "Sua voz", "Pan da voz", "Harmonias", "Gender 1", "Gender 2" };
         for (int i = 0; i < 6; ++i) label (g, top[i], 250 + i * 75, 100, 75);
+        label (g, "Modo", 20, 209, 45);
+        if (mode == 2) label (g, "Acorde", 230, 209, 55);
+        label (g, "Porta.", 440, 209, 45);
+        if (mode == 4) label (g, "Bend", 582, 209, 38);
         label (g, "Tom", 20, 100, 70);
         label (g, "Escala", 100, 100, 140);
         for (int v = 0; v < 4; ++v)
         {
-            label (g, "Volume", 24 + v * 172, 272, 78);
-            label (g, "Pan", 102 + v * 172, 272, 78);
+            label (g, "Volume", 24 + v * 172, 316, 78);
+            label (g, "Pan", 102 + v * 172, 316, 78);
         }
         for (int e = 0; e < kNumExtras; ++e)
-            label (g, extras[e].name, 20 + (e % 8) * 85, 408 + (e / 8) * 112, 85);
+            label (g, extras[e].name, 20 + (e % 8) * 85, 452 + (e / 8) * 112, 85);
     }
 
     void resized() override
@@ -300,19 +374,26 @@ public:
         keyBox.setBounds (20, 122, 70, 28);
         scaleBox.setBounds (100, 122, 140, 28);
         corr.setBounds (20, 162, 220, 26);
+        modeBox.setBounds (70, 205, 150, 28);
+        rootBox.setBounds (288, 205, 60, 28);
+        typeBox.setBounds (352, 205, 82, 28);
+        porta.setBounds (485, 205, 95, 28);
+        bendSlider.setBounds (620, 205, 85, 28);
         juce::Slider* top[] = { &speed, &lead, &leadPan, &master, &gender1, &gender2 };
         for (int i = 0; i < 6; ++i) top[i]->setBounds (250 + i * 75, 116, 75, 78);
         for (int v = 0; v < 4; ++v)
         {
             const int x = 20 + v * 172;
-            on[v].setBounds (x + 45, 206, 90, 24);
-            interval[v].setBounds (x + 10, 236, 144, 28);
-            level[v].setBounds (x + 4, 288, 78, 72);
-            pan[v].setBounds (x + 82, 288, 78, 72);
-            tabs[v].setBounds (x, 372, 164, 28);
+            on[v].setBounds (x + 45, 250, 90, 24);
+            interval[v].setBounds (x + 10, 280, 144, 28);
+            semi[v].setBounds (interval[v].getBounds());
+            chord[v].setBounds (interval[v].getBounds());
+            level[v].setBounds (x + 4, 332, 78, 72);
+            pan[v].setBounds (x + 82, 332, 78, 72);
+            tabs[v].setBounds (x, 416, 164, 28);
             for (int e = 0; e < kNumExtras; ++e)
             {
-                const int cx = 20 + (e % 8) * 85, cy = 428 + (e / 8) * 112;
+                const int cx = 20 + (e % 8) * 85, cy = 472 + (e / 8) * 112;
                 boxesX[v][e].setBounds (cx + 2, cy + 20, 81, 28);
                 knobsX[v][e].setBounds (cx + 4, cy, 77, 80);
             }
@@ -361,7 +442,44 @@ private:
         sliderLinks.push_back (std::make_unique<APVTS::SliderAttachment> (owner.params, name, s));
     }
 
-    void timerCallback() override { repaint (lcd); }
+    void bar (juce::Slider& s, const juce::String& name)
+    {
+        s.setSliderStyle (juce::Slider::LinearHorizontal);
+        s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 28, 20);
+        s.setColour (juce::Slider::thumbColourId, juce::Colour (0xffd4af37));
+        addAndMakeVisible (s);
+        sliderLinks.push_back (std::make_unique<APVTS::SliderAttachment> (owner.params, name, s));
+    }
+
+    // Mostra so os controles que o modo atual usa
+    void showMode()
+    {
+        const int mode = modeBox.getSelectedItemIndex();
+        for (int v = 0; v < 4; ++v)
+        {
+            interval[v].setVisible (mode == 0);
+            semi[v].setVisible (mode == 1);
+            chord[v].setVisible (mode == 2);
+        }
+        rootBox.setVisible (mode == 2);
+        typeBox.setVisible (mode == 2);
+        bendSlider.setVisible (mode == 4);
+    }
+
+    void timerCallback() override
+    {
+        if (modeBox.getSelectedItemIndex() != shownMode)
+        {
+            shownMode = modeBox.getSelectedItemIndex();
+            showMode();
+            repaint();
+        }
+        repaint (lcd);
+    }
+
+    int shownMode = -1;
+    juce::ComboBox modeBox, rootBox, typeBox, semi[4], chord[4];
+    juce::Slider porta, bendSlider;
 
     const juce::Rectangle<int> lcd { 20, 14, 680, 76 };
     DigiListProcessor& owner;

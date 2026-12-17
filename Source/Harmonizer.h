@@ -10,8 +10,13 @@
 
 namespace digi
 {
+enum class Mode { scalic, chromatic, chordal, pitchCorrect, vocoder };
+
 struct VoiceSettings
 {
+    int semitones = 4;                // modo Chromatic
+    int chordStep = 1;                // modo Chordal
+    bool enabled = true;
     int interval = 6;                 // posicao em kIntervalSteps
     float detune = 0, detuneRandom = 0;                       // cents
     int pitchRandom = 0;                                      // 0 = desligado, 1..3
@@ -68,6 +73,12 @@ public:
     void setKey (int newKey, int newScale)                { key = newKey; scale = newScale; }
     void setVoice (int v, const VoiceSettings& settings)  { shifters[(size_t) v].set = settings; }
     void setSpeed (float speed01)                         { speed = speed01; }
+    void setMode (Mode newMode)                           { mode = newMode; }
+    void setChord (int root, int type)                    { chordRoot = root; chordType = type; }
+    void setPortamento (float rate)                       { portamento = rate; }   // 0 a 10
+    void setMidiNote (int v, int note)                    { midiNotes[(size_t) v] = note; }   // -1 = solta
+    void setBend (float semitones)                        { bend = semitones; }
+    int getCorrectedNote() const { return voiced ? harmonyNote (sungNote, key, scale, 0) : -1; }
 
     // Recebe uma amostra da voz; a saida vem atrasada em getLatency()
     Frame process (float x)
@@ -85,7 +96,8 @@ public:
             s.ratio += 0.005f * (s.target - s.ratio);
             if (i < kVoices && (time & 31) == 0) modulate (s);
 
-            const float shift = std::clamp (s.ratio * std::pow (2.0f, s.cents / 1200.0f), 0.25f, 4.0f);
+            const float bendNow = (mode == Mode::vocoder && i < kVoices) ? bend : 0.0f;
+            const float shift = std::clamp (s.ratio * std::pow (2.0f, s.cents / 1200.0f + bendNow / 12.0f), 0.25f, 4.0f);
             while (s.synthMark - 1.35 * period <= (double) outPos + 1.0)
             {
                 addGrain (s, shift);
@@ -96,9 +108,10 @@ public:
             if (i == kVoices) { out.corrected = y; continue; }
 
             // Envelope de entrada e saida
-            const float ms = voiced ? s.set.attackMs : s.set.releaseMs;
+            const bool sounding = voiced && isActive (i);
+            const float ms = sounding ? s.set.attackMs : s.set.releaseMs;
             const float step = 1.0f - std::exp (-1000.0f / (sr * std::max (1.0f, ms)));
-            s.env += step * ((voiced ? 1.0f : 0.0f) - s.env);
+            s.env += step * ((sounding ? 1.0f : 0.0f) - s.env);
 
             // Timing: atrasa a voz sem pulos
             s.line[index (time)] = y * s.env;
@@ -125,7 +138,15 @@ private:
         float ratio = 1.0f, target = 1.0f, cents = 0.0f, env = 0.0f, delay = 0.0f, delayTarget = 0.0f;
         float phase = 0.0f, age = 0.0f, scoop = 0.0f, noteRandom = 0.0f, drift = 0.0f, driftTarget = 0.0f, rateRandom = 0.0f;
         int note = -1;
+        float glide = 0.0f;
     };
+
+    bool isActive (int v) const
+    {
+        if (mode == Mode::pitchCorrect) return false;
+        if (mode == Mode::vocoder)      return midiNotes[(size_t) v] >= 0;
+        return shifters[(size_t) v].set.enabled;
+    }
 
     float random()   // -1 a 1
     {
@@ -204,9 +225,22 @@ private:
         for (size_t v = 0; v < (size_t) kVoices; ++v)
         {
             auto& s = shifters[v];
-            s.note = harmonyNote (sungNote, key, scale, kIntervalSteps[s.set.interval]);
-            s.target = std::clamp (midiToHz ((float) s.note) * p / (float) sampleRate, 0.25f, 4.0f);
             if (newNote) startNote (s, newPhrase);
+
+            int wantedNote = -1;
+            if      (mode == Mode::scalic)    wantedNote = harmonyNote (sungNote, key, scale, kIntervalSteps[s.set.interval]);
+            else if (mode == Mode::chromatic) wantedNote = sungNote + s.set.semitones;
+            else if (mode == Mode::chordal)   wantedNote = chordNote (sungNote, chordRoot, chordType, s.set.chordStep);
+            else if (mode == Mode::vocoder)   wantedNote = midiNotes[v];
+
+            if (wantedNote < 0) { s.note = -1; continue; }   // a cauda mantem a ultima altura
+
+            // Portamento: desliza de uma nota para a outra
+            const bool jump = newPhrase || s.note < 0 || portamento <= 0.0f;
+            const float a = jump ? 1.0f : 1.0f - std::exp (-(float) hop / ((float) sampleRate * 0.03f * portamento));
+            s.glide += a * ((float) wantedNote - s.glide);
+            s.note = wantedNote;
+            s.target = std::clamp (midiToHz (s.glide) * p / (float) sampleRate, 0.25f, 4.0f);
         }
 
         // Correcao: leva a sua voz ate a nota da escala, na velocidade escolhida
@@ -268,5 +302,9 @@ private:
     float period = 256.0f, gain = 0.0f, correction = 0.0f, speed = 0.5f;
     std::uint32_t seed = 2463534242u;
     bool voiced = false;
+    Mode mode = Mode::scalic;
+    int chordRoot = 0, chordType = 0;
+    float portamento = 0.0f, bend = 0.0f;
+    std::array<int, kVoices> midiNotes { -1, -1, -1, -1 };
 };
 }
