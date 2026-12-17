@@ -1,20 +1,34 @@
-// Motor de harmonia: muda a altura da voz preservando o timbre (TD-PSOLA)
+// Motor de harmonia (TD-PSOLA) com humanizacao por voz
 #pragma once
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <vector>
 #include "PitchDetector.h"
 #include "Scales.h"
 
 namespace digi
 {
+struct VoiceSettings
+{
+    int interval = 6;                 // posicao em kIntervalSteps
+    float detune = 0, detuneRandom = 0;                       // cents
+    int pitchRandom = 0;                                      // 0 = desligado, 1..3
+    float vibDepth = 0, vibRate = 5.5f, vibDelay = 0.4f, vibRandom = 1;
+    int vibType = 0;                                          // seno, quadrada, serra sobe, serra desce
+    float scoopAmount = 0, scoopRate = 5, scoopChance = 50;   // cents, 0..10, %
+    float timingMs = 0, timingRandom = 1;
+    float attackMs = 20, releaseMs = 120;
+    float formant = 1.0f;             // gender: acima de 1 = mais fino
+};
+
 class Harmonizer
 {
 public:
     static constexpr int kVoices = 4;
 
-    // Uma amostra de saida: a sua voz corrigida, as 4 harmonias e o quanto ha de nota
+    // Uma amostra de saida: a sua voz corrigida e as 4 harmonias ja com envelope
     struct Frame { float corrected = 0.0f; std::array<float, kVoices> voice {}; float gain = 0.0f; };
 
     void prepare (double newSampleRate)
@@ -25,7 +39,7 @@ public:
         hop = std::max (64, (int) (sampleRate / 170.0));
         detector.prepare (sampleRate, maxPeriod);
         input.assign (size, 0.0f);
-        for (auto& s : shifters) s.output.assign (size, 0.0f);
+        for (auto& s : shifters) { s.output.assign (size, 0.0f); s.line.assign (size, 0.0f); }
         frame.assign ((size_t) detector.frameSize(), 0.0f);
         reset();
     }
@@ -36,22 +50,24 @@ public:
         for (auto& s : shifters)
         {
             std::fill (s.output.begin(), s.output.end(), 0.0f);
+            std::fill (s.line.begin(), s.line.end(), 0.0f);
             s.synthMark = 0.0; s.ratio = s.target = 1.0f; s.note = -1;
+            s.env = s.delay = s.delayTarget = s.cents = 0.0f;
         }
         marks.fill (0);
-        time = 0; lastMark = 0; markIndex = 0; counter = 0;
+        time = 0; lastMark = holdMark = 0; markIndex = 0; counter = 0;
         period = (float) maxPeriod / 2.0f;
         gain = 0.0f; correction = 0.0f;
         voiced = false; sungNote = -1;
     }
 
-    int getLatency() const        { return latency; }
-    int getSungNote() const       { return voiced ? sungNote : -1; }
+    int getLatency() const         { return latency; }
+    int getSungNote() const        { return voiced ? sungNote : -1; }
     int getVoiceNote (int v) const { return voiced ? shifters[(size_t) v].note : -1; }
 
-    void setKey (int newKey, int newScale)   { key = newKey; scale = newScale; }
-    void setInterval (int v, int interval)   { steps[(size_t) v] = kIntervalSteps[interval]; }
-    void setSpeed (float speed01)            { speed = speed01; }   // 0 = natural, 1 = robotico
+    void setKey (int newKey, int newScale)                { key = newKey; scale = newScale; }
+    void setVoice (int v, const VoiceSettings& settings)  { shifters[(size_t) v].set = settings; }
+    void setSpeed (float speed01)                         { speed = speed01; }
 
     // Recebe uma amostra da voz; a saida vem atrasada em getLatency()
     Frame process (float x)
@@ -62,36 +78,104 @@ public:
 
         Frame out;
         const long long outPos = time - latency;
+        const float sr = (float) sampleRate;
         for (int i = 0; i <= kVoices; ++i)              // a ultima e a correcao
         {
             auto& s = shifters[(size_t) i];
             s.ratio += 0.005f * (s.target - s.ratio);
-            while (s.synthMark - period <= (double) outPos + 1.0)
+            if (i < kVoices && (time & 31) == 0) modulate (s);
+
+            const float shift = std::clamp (s.ratio * std::pow (2.0f, s.cents / 1200.0f), 0.25f, 4.0f);
+            while (s.synthMark - 1.35 * period <= (double) outPos + 1.0)
             {
-                addGrain (s);
-                s.synthMark += std::max (16.0f, period / s.ratio);
+                addGrain (s, shift);
+                s.synthMark += std::max (16.0f, period / shift);
             }
             float y = 0.0f;
             if (outPos >= 0) { y = s.output[index (outPos)]; s.output[index (outPos)] = 0.0f; }
-            if (i < kVoices) out.voice[(size_t) i] = y; else out.corrected = y;
+            if (i == kVoices) { out.corrected = y; continue; }
+
+            // Envelope de entrada e saida
+            const float ms = voiced ? s.set.attackMs : s.set.releaseMs;
+            const float step = 1.0f - std::exp (-1000.0f / (sr * std::max (1.0f, ms)));
+            s.env += step * ((voiced ? 1.0f : 0.0f) - s.env);
+
+            // Timing: atrasa a voz sem pulos
+            s.line[index (time)] = y * s.env;
+            s.delay += std::clamp (s.delayTarget - s.delay, -0.01f, 0.01f);
+            const int whole = (int) s.delay;
+            const float frac = s.delay - (float) whole;
+            out.voice[(size_t) i] = (1.0f - frac) * s.line[index (time - whole)] + frac * s.line[index (time - whole - 1)];
         }
-        gain += 0.003f * ((voiced ? 1.0f : 0.0f) - gain);   // entra e sai sem estalos
+        gain += 0.003f * ((voiced ? 1.0f : 0.0f) - gain);
         out.gain = gain;
         ++time;
         return out;
     }
 
 private:
-    static constexpr int size = 1 << 15, mask = size - 1;
+    static constexpr int size = 1 << 17, mask = size - 1;
     static size_t index (long long t) { return (size_t) (t & mask); }
 
     struct Shifter
     {
-        std::vector<float> output;
+        VoiceSettings set;
+        std::vector<float> output, line;
         double synthMark = 0.0;
-        float ratio = 1.0f, target = 1.0f;
+        float ratio = 1.0f, target = 1.0f, cents = 0.0f, env = 0.0f, delay = 0.0f, delayTarget = 0.0f;
+        float phase = 0.0f, age = 0.0f, scoop = 0.0f, noteRandom = 0.0f, drift = 0.0f, driftTarget = 0.0f, rateRandom = 0.0f;
         int note = -1;
     };
+
+    float random()   // -1 a 1
+    {
+        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+        return (float) (seed % 20001u) / 10000.0f - 1.0f;
+    }
+
+    // Comeco de uma nota: sorteia as variacoes desta nota
+    void startNote (Shifter& s, bool newPhrase)
+    {
+        const float amount[] = { 0.0f, 5.0f, 10.0f, 20.0f };
+        s.noteRandom = random() * amount[s.set.pitchRandom];
+        s.scoop = (random() + 1.0f) * 50.0f < s.set.scoopChance ? -s.set.scoopAmount : 0.0f;
+        s.age = 0.0f;
+        s.phase = 0.0f;
+        if (newPhrase)
+        {
+            const float ms = std::clamp (s.set.timingMs + random() * s.set.timingRandom * 1.5f, 0.0f, 95.0f);
+            s.delayTarget = ms * 0.001f * (float) sampleRate;
+            if (s.env < 0.02f) s.delay = s.delayTarget;
+        }
+    }
+
+    // Vibrato, detune e scoop, atualizados a cada 32 amostras
+    void modulate (Shifter& s)
+    {
+        const float dt = 32.0f / (float) sampleRate;
+        const auto& v = s.set;
+        if (std::abs (s.driftTarget - s.drift) < 0.05f)
+        {
+            s.driftTarget = random();
+            s.rateRandom = random();
+        }
+        s.drift += 3.0f * dt * (s.driftTarget - s.drift);
+        s.age += dt;
+        s.scoop *= std::exp (-dt * (2.0f + 2.5f * v.scoopRate));
+
+        float wave = 0.0f;
+        const float amount = std::clamp ((s.age - v.vibDelay) * 4.0f, 0.0f, 1.0f);   // vibrato entra aos poucos
+        if (amount > 0.0f)
+        {
+            s.phase += dt * v.vibRate * (1.0f + 0.02f * v.vibRandom * s.rateRandom);
+            s.phase -= std::floor (s.phase);
+            if      (v.vibType == 0) wave = std::sin (6.2831853f * s.phase);
+            else if (v.vibType == 1) wave = s.phase < 0.5f ? 1.0f : -1.0f;
+            else if (v.vibType == 2) wave = 2.0f * s.phase - 1.0f;
+            else                     wave = 1.0f - 2.0f * s.phase;
+        }
+        s.cents = v.detune + v.detuneRandom * s.drift + s.noteRandom + s.scoop + v.vibDepth * wave * amount;
+    }
 
     void analyse()
     {
@@ -104,17 +188,25 @@ private:
 
         period = p;
         const float midi = hzToMidi ((float) sampleRate / p);
+        const bool newPhrase = ! voiced;
+        bool newNote = newPhrase;
         // Histerese: so troca de nota quando a voz realmente saiu dela
-        if (! voiced || std::abs (midi - (float) sungNote) > 0.65f)
-            sungNote = (int) std::lround (midi);
-        if (! voiced) correction = 0.0f;
+        if (newPhrase || std::abs (midi - (float) sungNote) > 0.65f)
+        {
+            const int rounded = (int) std::lround (midi);
+            newNote = newNote || rounded != sungNote;
+            sungNote = rounded;
+        }
+        if (newPhrase) correction = 0.0f;
         voiced = true;
+        holdMark = lastMark;
 
         for (size_t v = 0; v < (size_t) kVoices; ++v)
         {
             auto& s = shifters[v];
-            s.note = harmonyNote (sungNote, key, scale, steps[v]);
+            s.note = harmonyNote (sungNote, key, scale, kIntervalSteps[s.set.interval]);
             s.target = std::clamp (midiToHz ((float) s.note) * p / (float) sampleRate, 0.25f, 4.0f);
+            if (newNote) startNote (s, newPhrase);
         }
 
         // Correcao: leva a sua voz ate a nota da escala, na velocidade escolhida
@@ -140,34 +232,41 @@ private:
         }
     }
 
-    // Copia dois ciclos da voz, com as bordas suavizadas, para o ponto de saida
-    void addGrain (Shifter& s)
+    // Copia dois ciclos da voz para a saida. O formant estica ou encolhe o pedaco (gender)
+    void addGrain (Shifter& s, float shift)
     {
         const long long centre = std::llround (s.synthMark);
         long long source = lastMark;
         for (auto m : marks)
             if (std::llabs (m - centre) < std::llabs (source - centre)) source = m;
+        const bool isVoice = &s != &shifters[kVoices];
+        if (isVoice && ! voiced) source = holdMark;   // o release repete o fim da nota
 
-        const int half = (int) std::lround (period);
-        const float norm = 1.0f / std::max (1.0f, s.ratio);
+        const float formant = isVoice ? s.set.formant : 1.0f;
+        const int half = std::max (8, (int) std::lround (period / formant));
+        const float norm = 1.0f / std::max (1.0f, shift / formant);
         for (int i = -half; i <= half; ++i)
         {
-            if (centre + i < 0 || source + i < 0 || source + i > time || centre + i < time - latency) continue;
+            const double read = (double) source + (double) ((float) i * formant);
+            const long long r = (long long) std::floor (read);
+            if (centre + i < 0 || r < 0 || r + 1 > time || centre + i < time - latency) continue;
+            const float frac = (float) (read - (double) r);
+            const float x = input[index (r)] + frac * (input[index (r + 1)] - input[index (r)]);
             const float w = 0.5f + 0.5f * std::cos (3.14159265f * (float) i / (float) half);
-            s.output[index (centre + i)] += input[index (source + i)] * w * norm;
+            s.output[index (centre + i)] += x * w * norm;
         }
     }
 
     PitchDetector detector;
     std::vector<float> input, frame;
     std::array<Shifter, kVoices + 1> shifters;
-    std::array<int, kVoices> steps { 2, 4, -2, -100 };
     std::array<long long, 64> marks {};
     double sampleRate = 44100.0;
-    long long time = 0, lastMark = 0;
+    long long time = 0, lastMark = 0, holdMark = 0;
     int maxPeriod = 551, latency = 1240, hop = 256, counter = 0, markIndex = 0;
     int key = 0, scale = 0, sungNote = -1;
     float period = 256.0f, gain = 0.0f, correction = 0.0f, speed = 0.5f;
+    std::uint32_t seed = 2463534242u;
     bool voiced = false;
 };
 }
