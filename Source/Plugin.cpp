@@ -224,6 +224,7 @@ public:
         sungNote = harmonizer.getSungNote();
         for (int v = 0; v < 4; ++v) voiceNotes[v] = harmonizer.getVoiceNote (v);
         correctedNote = harmonizer.getCorrectedNote();
+        cents = harmonizer.getCents();
     }
     using AudioProcessor::processBlock;
 
@@ -254,6 +255,7 @@ public:
 
     APVTS params;
     std::atomic<int> sungNote { -1 }, correctedNote { -1 };
+    std::atomic<float> cents { 0.0f };
     std::atomic<int> voiceNotes[4] { -1, -1, -1, -1 };
 
 private:
@@ -281,217 +283,7 @@ private:
     std::array<std::array<float, 2>, 4> gains {};
 };
 
-class DigiListEditor : public juce::AudioProcessorEditor, private juce::Timer
-{
-public:
-    explicit DigiListEditor (DigiListProcessor& p) : AudioProcessorEditor (p), owner (p)
-    {
-        combo (keyBox, "key");
-        combo (scaleBox, "scale");
-        combo (modeBox, "mode");
-        combo (rootBox, "chroot");
-        combo (typeBox, "chtype");
-        bar (porta, "porta");
-        bar (bendSlider, "bend");
-        toggle (corr, "corr", "Correcao de afinacao");
-        knob (speed, "speed");
-        knob (lead, "lead");
-        knob (master, "voice");
-        knob (leadPan, "leadpan");
-        knob (gender1, "g1");
-        knob (gender2, "g2");
-        for (int v = 0; v < 4; ++v)
-        {
-            toggle (on[v], id ("on", v), "Voz " + juce::String (v + 1));
-            combo (interval[v], id ("int", v));
-            combo (semi[v], id ("semi", v));
-            combo (chord[v], id ("chd", v));
-            knob (level[v], id ("lvl", v));
-            knob (pan[v], id ("pan", v));
-
-            tabs[v].setButtonText ("Ajustar voz " + juce::String (v + 1));
-            tabs[v].setClickingTogglesState (true);
-            tabs[v].setRadioGroupId (1);
-            tabs[v].setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffc62828));
-            tabs[v].onClick = [this] { showPage(); };
-            addAndMakeVisible (tabs[v]);
-
-            for (int e = 0; e < kNumExtras; ++e)
-                if (extras[e].choices != nullptr) combo (boxesX[v][e], id (extras[e].id, v));
-                else                              knob (knobsX[v][e], id (extras[e].id, v));
-        }
-        tabs[0].setToggleState (true, juce::dontSendNotification);
-        showPage();
-        showMode();
-        setSize (720, 684);
-        startTimerHz (30);
-    }
-
-    void paint (juce::Graphics& g) override
-    {
-        g.fillAll (juce::Colour (0xff111111));
-        g.setColour (juce::Colour (0xff9acd32));
-        g.fillRoundedRectangle (lcd.toFloat(), 6.0f);
-        g.setColour (juce::Colour (0xff14240a));
-        g.setFont (juce::Font (juce::FontOptions (16.0f, juce::Font::bold)));
-        g.drawText ("DigiList Studio", lcd.withHeight (30), juce::Justification::centred);
-
-        juce::String notes = noteText (owner.sungNote) + "  > ";
-        const int mode = modeBox.getSelectedItemIndex();
-        if (mode == 3)
-            notes << "  " << noteText (owner.correctedNote);
-        else
-            for (int v = 0; v < 4; ++v)
-                notes << "  " << (on[v].getToggleState() || mode == 4 ? noteText (owner.voiceNotes[v]) : juce::String ("."));
-        g.setFont (juce::Font (juce::FontOptions (30.0f, juce::Font::bold)));
-        g.drawText (notes, lcd.withTrimmedTop (25), juce::Justification::centred);
-
-        g.setColour (juce::Colour (0xffc62828));
-        for (int v = 0; v < 4; ++v)
-            g.drawRoundedRectangle ((float) (20 + v * 172), 244.0f, 164.0f, 162.0f, 6.0f, 1.5f);
-
-        g.setColour (juce::Colour (0xffc0c0c0));
-        g.setFont (juce::Font (juce::FontOptions (13.0f)));
-        const char* top[] = { "Velocidade", "Sua voz", "Pan da voz", "Harmonias", "Gender 1", "Gender 2" };
-        for (int i = 0; i < 6; ++i) label (g, top[i], 250 + i * 75, 100, 75);
-        label (g, "Modo", 20, 209, 45);
-        if (mode == 2) label (g, "Acorde", 230, 209, 55);
-        label (g, "Porta.", 440, 209, 45);
-        if (mode == 4) label (g, "Bend", 582, 209, 38);
-        label (g, "Tom", 20, 100, 70);
-        label (g, "Escala", 100, 100, 140);
-        for (int v = 0; v < 4; ++v)
-        {
-            label (g, "Volume", 24 + v * 172, 316, 78);
-            label (g, "Pan", 102 + v * 172, 316, 78);
-        }
-        for (int e = 0; e < kNumExtras; ++e)
-            label (g, extras[e].name, 20 + (e % 8) * 85, 452 + (e / 8) * 112, 85);
-    }
-
-    void resized() override
-    {
-        keyBox.setBounds (20, 122, 70, 28);
-        scaleBox.setBounds (100, 122, 140, 28);
-        corr.setBounds (20, 162, 220, 26);
-        modeBox.setBounds (70, 205, 150, 28);
-        rootBox.setBounds (288, 205, 60, 28);
-        typeBox.setBounds (352, 205, 82, 28);
-        porta.setBounds (485, 205, 95, 28);
-        bendSlider.setBounds (620, 205, 85, 28);
-        juce::Slider* top[] = { &speed, &lead, &leadPan, &master, &gender1, &gender2 };
-        for (int i = 0; i < 6; ++i) top[i]->setBounds (250 + i * 75, 116, 75, 78);
-        for (int v = 0; v < 4; ++v)
-        {
-            const int x = 20 + v * 172;
-            on[v].setBounds (x + 45, 250, 90, 24);
-            interval[v].setBounds (x + 10, 280, 144, 28);
-            semi[v].setBounds (interval[v].getBounds());
-            chord[v].setBounds (interval[v].getBounds());
-            level[v].setBounds (x + 4, 332, 78, 72);
-            pan[v].setBounds (x + 82, 332, 78, 72);
-            tabs[v].setBounds (x, 416, 164, 28);
-            for (int e = 0; e < kNumExtras; ++e)
-            {
-                const int cx = 20 + (e % 8) * 85, cy = 472 + (e / 8) * 112;
-                boxesX[v][e].setBounds (cx + 2, cy + 20, 81, 28);
-                knobsX[v][e].setBounds (cx + 4, cy, 77, 80);
-            }
-        }
-    }
-
-private:
-    void showPage()
-    {
-        for (int v = 0; v < 4; ++v)
-            for (int e = 0; e < kNumExtras; ++e)
-            {
-                const bool shown = tabs[v].getToggleState();
-                boxesX[v][e].setVisible (shown && extras[e].choices != nullptr);
-                knobsX[v][e].setVisible (shown && extras[e].choices == nullptr);
-            }
-    }
-
-    static void label (juce::Graphics& g, const char* text, int x, int y, int w)
-    {
-        g.drawText (text, x, y, w, 18, juce::Justification::centred);
-    }
-
-    void combo (juce::ComboBox& box, const juce::String& name)
-    {
-        box.addItemList (dynamic_cast<juce::AudioParameterChoice*> (owner.params.getParameter (name))->choices, 1);
-        addAndMakeVisible (box);
-        boxLinks.push_back (std::make_unique<APVTS::ComboBoxAttachment> (owner.params, name, box));
-    }
-
-    void toggle (juce::ToggleButton& button, const juce::String& name, const juce::String& text)
-    {
-        button.setButtonText (text);
-        button.setColour (juce::ToggleButton::tickColourId, juce::Colour (0xffd4af37));
-        addAndMakeVisible (button);
-        buttonLinks.push_back (std::make_unique<APVTS::ButtonAttachment> (owner.params, name, button));
-    }
-
-    void knob (juce::Slider& s, const juce::String& name)
-    {
-        s.setSliderStyle (juce::Slider::RotaryVerticalDrag);
-        s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 18);
-        s.setColour (juce::Slider::rotarySliderFillColourId, juce::Colour (0xffc62828));
-        s.setColour (juce::Slider::thumbColourId, juce::Colour (0xffd4af37));
-        addAndMakeVisible (s);
-        sliderLinks.push_back (std::make_unique<APVTS::SliderAttachment> (owner.params, name, s));
-    }
-
-    void bar (juce::Slider& s, const juce::String& name)
-    {
-        s.setSliderStyle (juce::Slider::LinearHorizontal);
-        s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 28, 20);
-        s.setColour (juce::Slider::thumbColourId, juce::Colour (0xffd4af37));
-        addAndMakeVisible (s);
-        sliderLinks.push_back (std::make_unique<APVTS::SliderAttachment> (owner.params, name, s));
-    }
-
-    // Mostra so os controles que o modo atual usa
-    void showMode()
-    {
-        const int mode = modeBox.getSelectedItemIndex();
-        for (int v = 0; v < 4; ++v)
-        {
-            interval[v].setVisible (mode == 0);
-            semi[v].setVisible (mode == 1);
-            chord[v].setVisible (mode == 2);
-        }
-        rootBox.setVisible (mode == 2);
-        typeBox.setVisible (mode == 2);
-        bendSlider.setVisible (mode == 4);
-    }
-
-    void timerCallback() override
-    {
-        if (modeBox.getSelectedItemIndex() != shownMode)
-        {
-            shownMode = modeBox.getSelectedItemIndex();
-            showMode();
-            repaint();
-        }
-        repaint (lcd);
-    }
-
-    int shownMode = -1;
-    juce::ComboBox modeBox, rootBox, typeBox, semi[4], chord[4];
-    juce::Slider porta, bendSlider;
-
-    const juce::Rectangle<int> lcd { 20, 14, 680, 76 };
-    DigiListProcessor& owner;
-    juce::ComboBox keyBox, scaleBox, interval[4];
-    juce::ToggleButton corr, on[4];
-    juce::Slider speed, lead, master, leadPan, gender1, gender2, level[4], pan[4], knobsX[4][kNumExtras];
-    juce::ComboBox boxesX[4][kNumExtras];
-    juce::TextButton tabs[4];
-    std::vector<std::unique_ptr<APVTS::ComboBoxAttachment>> boxLinks;
-    std::vector<std::unique_ptr<APVTS::ButtonAttachment>> buttonLinks;
-    std::vector<std::unique_ptr<APVTS::SliderAttachment>> sliderLinks;
-};
+#include "Editor.h"
 
 juce::AudioProcessorEditor* DigiListProcessor::createEditor() { return new DigiListEditor (*this); }
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new DigiListProcessor(); }

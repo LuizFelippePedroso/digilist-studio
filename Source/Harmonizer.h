@@ -78,6 +78,7 @@ public:
     void setPortamento (float rate)                       { portamento = rate; }   // 0 a 10
     void setMidiNote (int v, int note)                    { midiNotes[(size_t) v] = note; }   // -1 = solta
     void setBend (float semitones)                        { bend = semitones; }
+    float getCents() const { return voiced ? cents : 0.0f; }   // desvio da voz em relacao a escala
     int getCorrectedNote() const { return voiced ? harmonyNote (sungNote, key, scale, 0) : -1; }
 
     // Recebe uma amostra da voz; a saida vem atrasada em getLatency()
@@ -246,6 +247,7 @@ private:
         // Correcao: leva a sua voz ate a nota da escala, na velocidade escolhida
         const float wanted = (float) harmonyNote (sungNote, key, scale, 0) - midi;
         const float tau = 0.001f + 0.3f * (1.0f - speed) * (1.0f - speed);
+        cents = -100.0f * wanted;
         correction += (1.0f - std::exp (-(float) hop / ((float) sampleRate * tau))) * (wanted - correction);
         shifters[kVoices].target = std::pow (2.0f, correction / 12.0f);
     }
@@ -299,7 +301,7 @@ private:
     long long time = 0, lastMark = 0, holdMark = 0;
     int maxPeriod = 551, latency = 1240, hop = 256, counter = 0, markIndex = 0;
     int key = 0, scale = 0, sungNote = -1;
-    float period = 256.0f, gain = 0.0f, correction = 0.0f, speed = 0.5f;
+    float cents = 0.0f, period = 256.0f, gain = 0.0f, correction = 0.0f, speed = 0.5f;
     std::uint32_t seed = 2463534242u;
     bool voiced = false;
     Mode mode = Mode::scalic;
