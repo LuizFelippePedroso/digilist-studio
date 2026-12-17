@@ -1,0 +1,60 @@
+// Deteccao de altura (algoritmo YIN) para uma voz por vez
+#pragma once
+#include <cmath>
+#include <vector>
+
+namespace digi
+{
+class PitchDetector
+{
+public:
+    void prepare (double newSampleRate, int newMaxPeriod)
+    {
+        sampleRate = newSampleRate;
+        maxPeriod = newMaxPeriod;
+        minPeriod = (int) (sampleRate / 1100.0);   // nota mais aguda aceita
+        diff.assign ((size_t) maxPeriod + 1, 0.0f);
+    }
+
+    int frameSize() const { return 2 * maxPeriod; }
+
+    // frame tem frameSize() amostras. Devolve o periodo em amostras, ou 0 se nao ha nota
+    float detect (const float* frame)
+    {
+        float energy = 0.0f;
+        for (int i = 0; i < frameSize(); ++i) energy += frame[i] * frame[i];
+        if (std::sqrt (energy / (float) frameSize()) < 0.005f) return 0.0f;   // silencio
+
+        float running = 0.0f;
+        diff[0] = 1.0f;
+        for (int lag = 1; lag <= maxPeriod; ++lag)
+        {
+            float sum = 0.0f;
+            for (int i = 0; i < maxPeriod; ++i)
+            {
+                const float d = frame[i] - frame[i + lag];
+                sum += d * d;
+            }
+            running += sum;
+            diff[(size_t) lag] = running > 0.0f ? sum * (float) lag / running : 1.0f;
+        }
+
+        for (int lag = minPeriod; lag < maxPeriod; ++lag)
+        {
+            if (diff[(size_t) lag] >= 0.15f) continue;
+            while (lag + 1 < maxPeriod && diff[(size_t) lag + 1] < diff[(size_t) lag]) ++lag;
+
+            // Ajuste fino entre amostras (parabola)
+            const float a = diff[(size_t) lag - 1], b = diff[(size_t) lag], c = diff[(size_t) lag + 1];
+            const float den = a - 2.0f * b + c;
+            return (float) lag + (den != 0.0f ? 0.5f * (a - c) / den : 0.0f);
+        }
+        return 0.0f;
+    }
+
+private:
+    double sampleRate = 44100.0;
+    int maxPeriod = 551, minPeriod = 40;
+    std::vector<float> diff;
+};
+}
