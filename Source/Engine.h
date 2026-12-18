@@ -18,7 +18,8 @@ public:
         notes.assign ((size_t) latency, -1);
         window.assign ((size_t) (rate * 0.023f), 0.0f);
         order = std::min (48, (int) (rate / 1500.0f) + 4);
-        pos = write = count = 0;
+        pos = write = count = age = 0;
+        stable = candidate = note = -1;
         k = target = state = {};
         phase = {};
         gain = gainTarget = level = lp = hp1 = hp2 = last1 = last2 = lastSaw = voicedMix = 0.0f;
@@ -52,7 +53,7 @@ public:
         const float voice = audio[(size_t) pos];         // voz atrasada, alinhada com as harmonias
         note = notes[(size_t) pos];
         audio[(size_t) pos] = x;
-        notes[(size_t) pos] = harmony.getSungNote();
+        notes[(size_t) pos] = steady (harmony.getSungNote());
         pos = (pos + 1) % latency;
 
         left = right = voice * ctl.dry;
@@ -73,6 +74,15 @@ public:
     }
 
 private:
+    // So aceita uma nota nova se ela durar 20 ms: corta saltos e tremidas
+    int steady (int raw)
+    {
+        if (raw < 0)                 { stable = candidate = -1; return -1; }
+        if (raw != candidate)        { candidate = raw; age = 0; }
+        if (stable < 0 || ++age >= (int) (rate * 0.02f)) stable = candidate;
+        return stable;
+    }
+
     float robot (float voice)
     {
         window[(size_t) write] = voice;
@@ -86,7 +96,7 @@ private:
         float saw = 0.0f;
         for (int v = 0; v < ctl.voices; ++v)
         {
-            const float hz = midiToHz ((float) harmonyNote (held, ctl.key, ctl.scale, steps[v] == -7 ? -100 : steps[v]));
+            const float hz = midiToHz ((float) (v == 0 ? held : harmonyNote (held, ctl.key, ctl.scale, steps[v] == -7 ? -100 : steps[v])));
             for (int d = 0; d < 2; ++d)
             {
                 auto& p = phase[(size_t) (v * 2 + d)];
@@ -168,6 +178,6 @@ private:
     std::array<float, 8> phase {};
     float rate = 44100, gain = 0, gainTarget = 0, level = 0, lp = 0, hp1 = 0, hp2 = 0,
           last1 = 0, last2 = 0, lastSaw = 0, carrierPower = 0.3f, voicedMix = 0;
-    int latency = 1, order = 33, pos = 0, write = 0, count = 0, note = -1, held = 60;
+    int latency = 1, order = 33, pos = 0, write = 0, count = 0, note = -1, held = 60, stable = -1, candidate = -1, age = 0;
 };
 }
