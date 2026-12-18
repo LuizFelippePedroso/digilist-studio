@@ -94,6 +94,8 @@ public:
         for (int i = 0; i <= kVoices; ++i)              // a ultima e a correcao
         {
             auto& s = shifters[(size_t) i];
+            if (i == kVoices || (! isActive (i) && s.env < 0.001f))   // voz parada nao gasta processador
+            { s.synthMark = (double) outPos; continue; }
             s.ratio += 0.005f * (s.target - s.ratio);
             if (i < kVoices && (time & 31) == 0) modulate (s);
 

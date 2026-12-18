@@ -21,6 +21,9 @@ static APVTS::ParameterLayout createLayout()
     knob ("clarity", "Clareza", 50.0f);
     knob ("dry", "Voz limpa", 0.0f);
     knob ("fx", "Efeito", 80.0f);
+    knob ("in", "Input Level", 50.0f);
+    knob ("out", "Output Level", 50.0f);
+    choice ("power", "Power", { "Off", "On" }, 1);
     return l;
 }
 
@@ -56,6 +59,10 @@ public:
         c.tone = v ("tone") * 0.01f; c.clarity = v ("clarity") * 0.01f;
         c.dry = v ("dry") * 0.01f;   c.fx = v ("fx") * 0.01f;
         engine.set (c);
+        const bool on = v ("power") > 0.5f;
+        const float inGain = v ("in") * 0.02f, outGain = v ("out") * 0.02f;
+        if (! on) { c.dry = 1.0f; c.fx = 0.0f; engine.set (c); }
+        float inPeak = 0.0f, outPeak = 0.0f;
 
         const bool stereo = buffer.getNumChannels() > 1;
         for (int i = 0; i < buffer.getNumSamples(); ++i)
@@ -63,11 +70,16 @@ public:
             const float in = stereo ? 0.5f * (buffer.getSample (0, i) + buffer.getSample (1, i))
                                     : buffer.getSample (0, i);
             float left = 0.0f, right = 0.0f;
-            engine.process (in, left, right);
+            const float fed = in * (on ? inGain : 1.0f);
+            engine.process (fed, left, right);
+            if (on) { left *= outGain; right *= outGain; }
+            inPeak = std::max (inPeak, std::abs (fed));
+            outPeak = std::max (outPeak, std::abs (left));
             buffer.setSample (0, i, stereo ? left : 0.5f * (left + right));
             if (stereo) buffer.setSample (1, i, right);
         }
         note = engine.getNote();
+        inLevel = inPeak; outLevel = outPeak;
     }
     using AudioProcessor::processBlock;
 
@@ -95,6 +107,7 @@ public:
 
     APVTS params;
     std::atomic<int> note { -1 };
+    std::atomic<float> inLevel { 0.0f }, outLevel { 0.0f };
 
 private:
     digi::Engine engine;
