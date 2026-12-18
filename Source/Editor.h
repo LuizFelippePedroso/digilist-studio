@@ -51,16 +51,6 @@ public:
         addAndMakeVisible (power);
         powerLink = std::make_unique<APVTS::ButtonAttachment> (p.params, "power", power);
 
-        const char* names[] = { "C", "D", "E", "F", "G", "A", "B" };
-        const int keyId[] = { 1, 3, 5, 6, 8, 10, 12 };
-        for (int i = 0; i < 7; ++i)                      // atalhos de tom
-        {
-            keys[i].setButtonText (names[i]);
-            keys[i].setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffc77700));
-            const int target = keyId[i];
-            keys[i].onClick = [this, target] { boxes[2].setSelectedId (target); };
-            addAndMakeVisible (keys[i]);
-        }
         setSize (920, 400);
         startTimerHz (20);
     }
@@ -125,7 +115,6 @@ public:
         }
         sliders[4].setBounds (792, 100, 70, 84);
         sliders[5].setBounds (792, 198, 70, 84);
-        for (int i = 0; i < 7; ++i) keys[i].setBounds (496 + i * 40, 244, 34, 30);
     }
 
 private:
@@ -149,8 +138,6 @@ private:
     }
     void timerCallback() override
     {
-        const int ids[] = { 1, 3, 5, 6, 8, 10, 12 };
-        for (int i = 0; i < 7; ++i) keys[i].setToggleState (boxes[2].getSelectedId() == ids[i], juce::dontSendNotification);
         repaint (140, 90, 340, 142);
     }
 
@@ -158,7 +145,7 @@ private:
     DigiListProcessor& processor;
     juce::ComboBox boxes[4];
     juce::Slider sliders[6];
-    juce::TextButton power, keys[7];
+    juce::TextButton power;
     std::unique_ptr<APVTS::ComboBoxAttachment> boxLinks[4];
     std::unique_ptr<APVTS::SliderAttachment> sliderLinks[6];
     std::unique_ptr<APVTS::ButtonAttachment> powerLink;

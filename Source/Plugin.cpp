@@ -12,7 +12,7 @@ static APVTS::ParameterLayout createLayout()
     auto knob = [&] (const char* id, const char* name, float start)
     { l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 2 }, name,
           juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), start)); };
-    choice ("mode", "Modo", { "Robo", "Vocalist" }, 0);
+    choice ("mode", "Modo", { "Robo", "Digital" }, 0);
     choice ("voices", "Vozes", { "Solo", "Dupla", "Trio", "Quarteto" }, 0);
     choice ("key", "Tom", { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, 0);
     choice ("scale", "Escala", { "Major", "Minor", "Whole Tone", "Diminished", "Blues",
@@ -49,7 +49,7 @@ public:
     }
     void releaseResources() override {}
 
-    void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override
+    void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
     {
         juce::ScopedNoDenormals noDenormals;
         const auto v = [this] (const char* id) { return params.getRawParameterValue (id)->load(); };
@@ -64,6 +64,11 @@ public:
         if (! on) { c.dry = 1.0f; c.fx = 0.0f; engine.set (c); }
         float inPeak = 0.0f, outPeak = 0.0f;
 
+        for (const auto meta : midi)
+        {
+            const auto m = meta.getMessage();
+            if (m.isNoteOnOrOff()) engine.midi (m.getNoteNumber(), m.isNoteOn());
+        }
         const bool stereo = buffer.getNumChannels() > 1;
         for (int i = 0; i < buffer.getNumSamples(); ++i)
         {

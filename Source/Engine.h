@@ -15,7 +15,7 @@ public:
         dec = std::max (1, (int) std::lround (newRate / 11025.0));
         light.prepare (newRate / dec, (int) (newRate / dec / 75.0));
         low.assign ((size_t) light.frameSize(), 0.0f);
-        acc = 0; dc = tick = 0; history = {}; hz = target_ = {}; dirty = true; seed = 1;
+        acc = 0; dc = lp1 = lp2 = voicedMix = inPow = outPow = 0; tick = 0; voicedNow = false; keys = { -1, -1, -1, -1 }; history = {}; hz = target_ = {}; dirty = true; seed = 1;
         harmony.prepare (newRate);
         latency = harmony.getLatency();
         audio.assign ((size_t) latency, 0.0f);
@@ -31,12 +31,19 @@ public:
     }
     int getLatency() const { return latency; }
     int getNote() const    { return note; }
+    // Opcional: teclas MIDI presas mandam nas notas do robo
+    void midi (int n, bool on)
+    {
+        if (on) { for (auto& h : keys) if (h < 0) { h = n; break; } }
+        else for (auto& h : keys) if (h == n) h = -1;
+        dirty = true;
+    }
 
     void set (const Controls& c)
     {
         dirty = dirty || c.voices != ctl.voices || c.key != ctl.key || c.scale != ctl.scale;
         ctl = c;
-        if (ctl.mode == 0) return;
+        harmony.setSpeed (1.0f);
         harmony.setKey (c.key, c.scale);
         harmony.setMode (Mode::scalic);
         const int interval[] = { 6, 8, 4, 0 };          // 3a, 5a, 3a abaixo, oitava abaixo
@@ -66,16 +73,17 @@ public:
         pos = (pos + 1) % latency;
 
         left = right = voice * ctl.dry;
-        if (ctl.mode == 1)                               // Vocalist: vozes naturais
+        if (ctl.mode == 1)                               // Digital: voz travada no tom + harmonias
         {
-            const float pan[] = { 0.3f, 0.7f, 0.5f, 0.5f };
-            left  += voice * ctl.fx * 0.7f;
-            right += voice * ctl.fx * 0.7f;
+            const float lead = (f.corrected * f.gain + voice * (1.0f - f.gain)) * ctl.fx * 0.8f;
+            left += lead; right += lead;
+            const float pan[] = { 0.2f, 0.8f, 0.35f, 0.65f };
             for (int v = 0; v < 4; ++v)
             {
-                left  += f.voice[(size_t) v] * (1.0f - pan[v]) * ctl.fx * 1.2f;
-                right += f.voice[(size_t) v] * pan[v] * ctl.fx * 1.2f;
+                left  += f.voice[(size_t) v] * (1.0f - pan[v]) * ctl.fx;
+                right += f.voice[(size_t) v] * pan[v] * ctl.fx;
             }
+            left = 0.95f * std::tanh (left); right = 0.95f * std::tanh (right);   // sem estourar
             return;
         }
         const float y = robot (voice) * ctl.fx;
@@ -85,24 +93,33 @@ public:
 private:
     void track (float x)
     {
-        dc += x;
+        const float c = 1.0f - std::exp (-6.2831853f * 1400.0f / rate);
+        lp1 += c * (x - lp1); lp2 += c * (lp1 - lp2);
         if (++tick < dec) return;
-        low[(size_t) acc] = dc / (float) dec;
-        dc = 0; tick = 0;
+        tick = 0;
+        low[(size_t) acc] = lp2;
         if (++acc < (int) low.size()) return;
         const float p = light.detect (low.data());
-        const int step = (int) low.size() / 6;           // nova analise a cada ~5 ms
+        const int step = (int) low.size() / 6;
         std::copy (low.begin() + step, low.end(), low.begin());
         acc -= step;
-        if (p <= 0.0f) return;                           // consoante: mantem a ultima nota
+        voicedNow = p > 0.0f;
+        if (! voicedNow) return;
         std::rotate (history.begin(), history.begin() + 1, history.end());
         history.back() = hzToMidi (rate / (float) dec / p);
         if (tracked < 0) history.fill (history.back());
         auto sorted = history;
         std::sort (sorted.begin(), sorted.end());
-        if (tracked < 0 || std::abs (sorted[2] - (float) tracked) > 0.7f)
+        const float m = sorted[2];
+
+        int best = -1;                                   // nota da escala mais proxima
+        for (int n = (int) m - 3; n <= (int) m + 4; ++n)
+            if (harmonyNote (n, ctl.key, ctl.scale, 0) == n && (best < 0 || std::abs (m - (float) n) < std::abs (m - (float) best)))
+                best = n;
+        const bool stale = tracked < 0 || harmonyNote (tracked, ctl.key, ctl.scale, 0) != tracked;
+        if (stale || std::abs (m - (float) best) < std::abs (m - (float) tracked) - 0.35f)
         {
-            tracked = (int) std::lround (sorted[2]);
+            tracked = best;
             dirty = true;
         }
     }
@@ -113,41 +130,53 @@ private:
         write = (write + 1) % (int) window.size();
         if (++count >= 256) { count = 0; analyse(); }
 
-        // Portadora: ondas dente de serra nas notas da harmonia
         if (note >= 0 && note != held) { held = note; dirty = true; }
+        int count_ = 0;
+        std::array<int, 4> play {};
+        for (int h : keys) if (h >= 0) play[(size_t) count_++] = h;
         if (dirty)
         {
             dirty = false;
             const int steps[] = { 0, 2, 4, -100 };
-            for (int v = 0; v < ctl.voices; ++v)
-                target_[(size_t) v] = midiToHz ((float) (v == 0 ? held : harmonyNote (held, ctl.key, ctl.scale, steps[v])));
+            for (int v = 0; v < 4; ++v)
+                target_[(size_t) v] = midiToHz ((float) (count_ > 0 ? play[(size_t) std::min (v, count_ - 1)]
+                                                       : (v == 0 ? held : harmonyNote (held, ctl.key, ctl.scale, steps[v]))));
         }
+        const int voices = count_ > 0 ? count_ : ctl.voices;
+        auto blep = [] (float p, float inc)              // reduz o chiado digital
+        {
+            if (p < inc)        { const float t = p / inc;          return t + t - t * t - 1.0f; }
+            if (p > 1.0f - inc) { const float t = (p - 1.0f) / inc; return t * t + t + t + 1.0f; }
+            return 0.0f;
+        };
         float saw = 0.0f;
-        for (int v = 0; v < ctl.voices; ++v)
+        for (int v = 0; v < voices; ++v)
         {
             auto& f = hz[(size_t) v];
-            f += 0.004f * (target_[(size_t) v] - f);      // transicao curta, sem estalo
+            if (f < 20.0f) f = target_[(size_t) v];      // primeira nota: sem escorregar do zero
+            f += 0.006f * (target_[(size_t) v] - f);
             for (int d = 0; d < 2; ++d)
             {
                 auto& p = phase[(size_t) (v * 2 + d)];
-                const float inc = std::max (20.0f, f) * (d == 0 ? 1.004f : 0.996f) / rate;
+                const float inc = std::max (20.0f, f) * (d == 0 ? 1.0025f : 0.9975f) / rate;
                 p += inc; if (p >= 1.0f) p -= 1.0f;
-                float s = 2.0f * p - 1.0f;               // polyBLEP reduz o chiado digital
-                if (p < inc)             { const float t = p / inc;          s -= t + t - t * t - 1.0f; }
-                else if (p > 1.0f - inc) { const float t = (p - 1.0f) / inc; s -= t * t + t + t + 1.0f; }
-                saw += s;
+                const float one = 2.0f * p - 1.0f - blep (p, inc);
+                float q = p + 0.5f; if (q >= 1.0f) q -= 1.0f;
+                const float two = 2.0f * q - 1.0f - blep (q, inc);
+                saw += one - 0.35f * two;
             }
         }
-        saw /= std::sqrt ((float) (ctl.voices * 2));
+        saw /= std::sqrt ((float) (voices * 2));
+        voicedMix += 0.003f * ((voicedNow || count_ > 0 ? 1.0f : 0.0f) - voicedMix);
+        seed = seed * 1664525u + 1013904223u;
+        saw = saw * voicedMix + ((float) (seed >> 16) / 32768.0f - 1.0f) * 0.5f * (1.0f - voicedMix);
         const float flat = saw - 0.95f * lastSaw;
         lastSaw = saw;
         carrierPower += 0.001f * (flat * flat - carrierPower);
 
         // Filtro em trelica que copia o formato da sua boca para a portadora
         gain += 0.01f * (gainTarget - gain);
-        seed = seed * 1664525u + 1013904223u;
-        const float noise = (float) (seed >> 16) / 32768.0f - 1.0f;
-        float e = (saw + 0.04f * noise) * gain / std::sqrt (carrierPower + 1.0e-6f);
+        float e = saw * gain / std::sqrt (carrierPower + 1.0e-6f);
         for (int i = order - 1; i >= 0; --i)
         {
             k[(size_t) i] += 0.01f * (target[(size_t) i] - k[(size_t) i]);
@@ -155,7 +184,7 @@ private:
             state[(size_t) i + 1] = state[(size_t) i] + k[(size_t) i] * e;
         }
         state[0] = e;
-        lp += (0.08f + 0.92f * ctl.tone * ctl.tone) * (e - lp);
+        lp += (0.15f + 0.85f * ctl.tone * ctl.tone) * (e - lp);
 
         // Consoantes: agudos da voz original, para entender as palavras
         const float a = std::exp (-6.2831853f * 3500.0f / rate);
@@ -164,7 +193,11 @@ private:
         hp2 = a * (hp2 + h - last2); last2 = h;
 
         const float out = lp + hp2 * ctl.clarity;
-        return 0.9f * std::tanh (1.1f * out);              // nunca passa de 0.9
+        inPow += 0.002f * (voice * voice - inPow);       // o robo acompanha o volume da sua voz
+        outPow += 0.002f * (out * out - outPow);
+        const float match = std::clamp (std::sqrt (inPow / (outPow + 1.0e-9f)), 0.05f, 4.0f);
+        level += 0.002f * (match - level);
+        return 0.95f * std::tanh (out * level * 1.2f);
     }
 
     void analyse()
@@ -212,7 +245,9 @@ private:
     std::vector<float> low;
     std::array<float, 5> history {};
     std::array<float, 4> hz {}, target_ {};
-    float dc = 0;
+    float dc = 0, lp1 = 0, lp2 = 0, voicedMix = 0, inPow = 0, outPow = 0;
+    bool voicedNow = false;
+    std::array<int, 4> keys { -1, -1, -1, -1 };
     int dec = 4, tick = 0, acc = 0, tracked = -1;
     bool dirty = true;
     std::uint32_t seed = 1;
