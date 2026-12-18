@@ -30,15 +30,15 @@ public:
     explicit DigiListEditor (DigiListProcessor& p) : AudioProcessorEditor (p), processor (p)
     {
         setLookAndFeel (&look);
-        const char* lists[] = { "mode", "voices", "key", "scale" };
-        for (int i = 0; i < 4; ++i)
+        const char* lists[] = { "mode", "voices", "key", "scale", "i1", "i2", "i3", "i4" };
+        for (int i = 0; i < 8; ++i)
         {
             boxes[i].addItemList (p.params.getParameter (lists[i])->getAllValueStrings(), 1);
             addAndMakeVisible (boxes[i]);
             boxLinks[i] = std::make_unique<APVTS::ComboBoxAttachment> (p.params, lists[i], boxes[i]);
         }
-        const char* knobs[] = { "tone", "clarity", "dry", "fx", "in", "out", "retune", "humanize", "transpose", "robot" };
-        for (int i = 0; i < 10; ++i)
+        const char* knobs[] = { "tone", "clarity", "dry", "fx", "in", "out", "retune", "humanize", "transpose", "robot", "formant" };
+        for (int i = 0; i < 11; ++i)
         {
             sliders[i].setSliderStyle (juce::Slider::RotaryVerticalDrag);
             sliders[i].setTextBoxStyle (juce::Slider::TextBoxBelow, false, 46, 18);
@@ -51,7 +51,7 @@ public:
         addAndMakeVisible (power);
         powerLink = std::make_unique<APVTS::ButtonAttachment> (p.params, "power", power);
 
-        setSize (920, 450);
+        setSize (920, 510);
         startTimerHz (20);
     }
     ~DigiListEditor() override { setLookAndFeel (nullptr); }
@@ -60,15 +60,15 @@ public:
     {
         g.fillAll (juce::Colour (0xff0b0c0e));
         g.setGradientFill ({ juce::Colour (0xff3a3d42), 0, 0, juce::Colour (0xff222427), 0, 400, false });
-        g.fillRect (32, 8, 856, 434);
+        g.fillRect (32, 8, 856, 494);
         g.setColour (juce::Colours::white.withAlpha (0.025f));          // metal escovado
         for (int y = 10; y < 392; y += 3) g.drawHorizontalLine (y, 32.0f, 888.0f);
         for (int x : { 4, 890 })
         {
             g.setColour (juce::Colour (0xff1b1c1f));
-            g.fillRect (x, 8, 26, 434);
+            g.fillRect (x, 8, 26, 494);
             g.setColour (juce::Colours::black);
-            for (int y : { 28, 140, 300, 400 }) g.fillRoundedRectangle ((float) x + 5, (float) y, 16, 11, 5);
+            for (int y : { 28, 160, 320, 450 }) g.fillRoundedRectangle ((float) x + 5, (float) y, 16, 11, 5);
         }
         g.setColour (juce::Colour (0xff00a6b8));
         g.fillRect (48, 70, 824, 3);
@@ -94,8 +94,14 @@ public:
         text (g, "IN", 414, 208, 26, 16, 11, juce::Colours::silver);
         text (g, "OUT", 444, 208, 30, 16, 11, juce::Colours::silver);
 
-        const char* labels[] = { "BRILHO", "CLAREZA", "VOZ LIMPA", "EFEITO", "INPUT", "OUTPUT", "RETUNE SPEED", "HUMANIZE", "TRANSPOSE", "ROBO" };
-        for (int i = 0; i < 10; ++i) text (g, labels[i], sliders[i].getX(), sliders[i].getY() - 20, sliders[i].getWidth(), 18, 12, juce::Colours::white);
+        const char* labels[] = { "BRILHO", "CLAREZA", "VOZ LIMPA", "EFEITO", "INPUT", "OUTPUT", "RETUNE SPEED", "HUMANIZE", "TRANSPOSE", "ROBO", "FORMANT" };
+        for (int i = 0; i < 11; ++i) text (g, labels[i], sliders[i].getX(), sliders[i].getY() - 20, sliders[i].getWidth(), 18, 12, juce::Colours::white);
+        for (int i = 0; i < 4; ++i)                    // intervalos de cada voz de harmonia
+        {
+            g.setColour (juce::Colour (0xff141518));
+            g.fillRoundedRectangle ((float) boxes[4 + i].getX() - 8, 436, (float) boxes[4 + i].getWidth() + 16, 60, 6);
+            text (g, "INTERVALO VOZ " + juce::String (i + 1), boxes[4 + i].getX(), 442, boxes[4 + i].getWidth(), 18, 12, juce::Colours::silver);
+        }
         const char* sections[] = { "MODO", "VOZES", "TOM", "ESCALA" };
         for (int i = 0; i < 4; ++i)
         {
@@ -110,12 +116,14 @@ public:
         power.setBounds (52, 130, 70, 56);
         for (int i = 0; i < 4; ++i)
         {
+            boxes[4 + i].setBounds (60 + i * 208, 462, 180, 28);
             sliders[i].setBounds (496 + i * 70, 108, 68, 92);
             boxes[i].setBounds (60 + i * 208, 390, 180, 30);
         }
         sliders[4].setBounds (792, 100, 70, 84);
         sliders[5].setBounds (792, 198, 70, 84);
         for (int i = 6; i < 10; ++i) sliders[i].setBounds (496 + (i - 6) * 70, 236, 68, 92);
+        sliders[10].setBounds (296, 236, 68, 92);
     }
 
 private:
@@ -144,10 +152,10 @@ private:
 
     RackLook look;
     DigiListProcessor& processor;
-    juce::ComboBox boxes[4];
-    juce::Slider sliders[10];
+    juce::ComboBox boxes[8];
+    juce::Slider sliders[11];
     juce::TextButton power;
-    std::unique_ptr<APVTS::ComboBoxAttachment> boxLinks[4];
-    std::unique_ptr<APVTS::SliderAttachment> sliderLinks[10];
+    std::unique_ptr<APVTS::ComboBoxAttachment> boxLinks[8];
+    std::unique_ptr<APVTS::SliderAttachment> sliderLinks[11];
     std::unique_ptr<APVTS::ButtonAttachment> powerLink;
 };

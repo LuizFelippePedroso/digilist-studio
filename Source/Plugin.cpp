@@ -1,34 +1,40 @@
-// DigiList Studio: harmonizador e voz de robo
+// DigiList Studio: harmonizador, correcao de afinacao, formant e voz de robo
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Engine.h"
 
 using APVTS = juce::AudioProcessorValueTreeState;
+
+static const juce::StringArray kIntervals { "Oitava abaixo", "6a abaixo", "5a abaixo", "4a abaixo", "3a abaixo",
+                                            "Unissono", "3a acima", "4a acima", "5a acima", "6a acima", "Oitava acima" };
 
 static APVTS::ParameterLayout createLayout()
 {
     APVTS::ParameterLayout l;
     auto choice = [&] (const char* id, const char* name, juce::StringArray items, int start)
     { l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { id, 2 }, name, items, start)); };
-    auto knob = [&] (const char* id, const char* name, float start)
+    auto knob = [&] (const char* id, const char* name, float start, float lo = 0.0f, float hi = 100.0f)
     { l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 2 }, name,
-          juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), start)); };
-    choice ("mode", "Modo", { "Robo", "Digital" }, 0);
+          juce::NormalisableRange<float> (lo, hi, 1.0f), start)); };
+    choice ("mode", "Modo", { "Robo", "Digital", "Harmony", "Pitch", "Formant" }, 0);
     choice ("voices", "Vozes", { "Solo", "Dupla", "Trio", "Quarteto" }, 0);
     choice ("key", "Tom", { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B", "Auto" }, 12);
     choice ("scale", "Escala", { "Major", "Minor", "Whole Tone", "Diminished", "Blues",
-                                 "Dorian", "Harmonic Minor", "Melodic Minor" }, 0);
+                                 "Dorian", "Harmonic Minor", "Melodic Minor", "Chromatic" }, 0);
     knob ("tone", "Brilho", 80.0f);
     knob ("clarity", "Clareza", 50.0f);
     knob ("dry", "Voz limpa", 0.0f);
     knob ("fx", "Efeito", 80.0f);
     knob ("retune", "Retune Speed", 0.0f);
     knob ("humanize", "Humanize", 0.0f);
-    l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "transpose", 2 }, "Transpose",
-          juce::NormalisableRange<float> (-12.0f, 12.0f, 1.0f), 0.0f));
+    knob ("transpose", "Transpose", 0.0f, -12.0f, 12.0f);
     knob ("robot", "Robo", 30.0f);
+    knob ("formant", "Formant", 0.0f, -100.0f, 100.0f);
     knob ("in", "Input Level", 50.0f);
     knob ("out", "Output Level", 50.0f);
     choice ("power", "Power", { "Off", "On" }, 1);
+    const int defaults[] = { 6, 8, 4, 0 };
+    for (int i = 0; i < 4; ++i)
+        choice (("i" + juce::String (i + 1)).toRawUTF8(), ("Intervalo voz " + juce::String (i + 1)).toRawUTF8(), kIntervals, defaults[i]);
     return l;
 }
 
@@ -39,7 +45,12 @@ public:
         : AudioProcessor (BusesProperties()
                               .withInput ("Input", juce::AudioChannelSet::stereo(), true)
                               .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-          params (*this, nullptr, "params", createLayout()) {}
+          params (*this, nullptr, "params", createLayout())
+    {
+        const char* ids[] = { "mode", "voices", "key", "scale", "tone", "clarity", "dry", "fx", "retune", "humanize",
+                              "transpose", "robot", "formant", "in", "out", "power", "i1", "i2", "i3", "i4" };
+        for (int i = 0; i < kCount; ++i) raw[i] = params.getRawParameterValue (ids[i]);   // buscados uma vez so
+    }
 
     bool isBusesLayoutSupported (const BusesLayout& b) const override
     {
@@ -51,44 +62,68 @@ public:
     {
         engine.prepare (sampleRate);
         setLatencySamples (engine.getLatency());
+        for (auto& d : delayLine) d.assign ((size_t) engine.getLatency(), 0.0f);
+        delayPos = 0;
+        inGain.reset (sampleRate, 0.03);  outGain.reset (sampleRate, 0.03);
+        inGain.setCurrentAndTargetValue (value (kIn) * 0.02f);
+        outGain.setCurrentAndTargetValue (value (kOut) * 0.02f);
+        bypassMix = value (kPower) > 0.5f ? 0.0f : 1.0f;
     }
     void releaseResources() override {}
 
     void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
     {
         juce::ScopedNoDenormals noDenormals;
-        const auto v = [this] (const char* id) { return params.getRawParameterValue (id)->load(); };
         digi::Controls c;
-        c.mode = (int) v ("mode");   c.voices = (int) v ("voices") + 1;
-        c.key = (int) v ("key");     c.scale = (int) v ("scale");
-        c.tone = v ("tone") * 0.01f; c.clarity = v ("clarity") * 0.01f;
-        c.dry = v ("dry") * 0.01f;   c.fx = v ("fx") * 0.01f;
-        c.retune = v ("retune") * 0.01f; c.humanize = v ("humanize") * 0.01f;
-        c.transpose = v ("transpose");   c.robot = v ("robot") * 0.01f;
+        c.mode = (int) value (kMode);   c.voices = (int) value (kVoices) + 1;
+        c.key = (int) value (kKey);     c.scale = (int) value (kScale);
+        c.tone = value (kTone) * 0.01f; c.clarity = value (kClarity) * 0.01f;
+        c.dry = value (kDry) * 0.01f;   c.fx = value (kFx) * 0.01f;
+        c.retune = value (kRetune) * 0.01f; c.humanize = value (kHumanize) * 0.01f;
+        c.transpose = value (kTranspose);   c.robot = value (kRobot) * 0.01f;
+        c.formant = value (kFormant) * 0.01f;
+        for (int i = 0; i < 4; ++i) c.interval[(size_t) i] = (int) value (kInt1 + i);
         engine.set (c);
-        const bool on = v ("power") > 0.5f;
-        const float inGain = v ("in") * 0.02f, outGain = v ("out") * 0.02f;
-        if (! on) { c.dry = 1.0f; c.fx = 0.0f; engine.set (c); }
-        float inPeak = 0.0f, outPeak = 0.0f;
 
         for (const auto meta : midi)
         {
             const auto m = meta.getMessage();
             if (m.isNoteOnOrOff()) engine.midi (m.getNoteNumber(), m.isNoteOn());
+            else if (m.isAllNotesOff() || m.isAllSoundOff()) engine.midiClear();
         }
-        const bool stereo = buffer.getNumChannels() > 1;
+
+        inGain.setTargetValue (value (kIn) * 0.02f);
+        outGain.setTargetValue (value (kOut) * 0.02f);
+        const float bypassTarget = value (kPower) > 0.5f ? 0.0f : 1.0f;
+        const int channels = juce::jmin (2, buffer.getNumChannels());
+        const size_t ring = delayLine[0].size();
+        float inPeak = 0.0f, outPeak = 0.0f;
+
         for (int i = 0; i < buffer.getNumSamples(); ++i)
         {
-            const float in = stereo ? 0.5f * (buffer.getSample (0, i) + buffer.getSample (1, i))
-                                    : buffer.getSample (0, i);
+            float x[2] = { 0.0f, 0.0f }, delayed[2] = { 0.0f, 0.0f }, mono = 0.0f;
+            for (int ch = 0; ch < channels; ++ch) { x[ch] = buffer.getSample (ch, i); mono += x[ch]; }
+            mono /= (float) juce::jmax (1, channels);
+            for (int ch = 0; ch < channels; ++ch)             // audio original, atrasado igual ao efeito
+            {
+                delayed[ch] = delayLine[ch][delayPos];
+                delayLine[ch][delayPos] = x[ch];
+            }
+            if (++delayPos >= ring) delayPos = 0;
+
+            bypassMix += 0.003f * (bypassTarget - bypassMix);
+            if (std::abs (bypassTarget - bypassMix) < 1.0e-4f) bypassMix = bypassTarget;
+
+            const float fed = mono * inGain.getNextValue();
+            const float gain = outGain.getNextValue();
             float left = 0.0f, right = 0.0f;
-            const float fed = in * (on ? inGain : 1.0f);
-            engine.process (fed, left, right);
-            if (on) { left *= outGain; right *= outGain; }
+            if (bypassMix < 1.0f) engine.process (fed, left, right);   // bypass total nao gasta processador
+            const float proc[2] = { left * gain, channels > 1 ? right * gain : 0.5f * (left + right) * gain };
+
+            for (int ch = 0; ch < channels; ++ch)
+                buffer.setSample (ch, i, delayed[ch] * bypassMix + proc[ch] * (1.0f - bypassMix));
             inPeak = std::max (inPeak, std::abs (fed));
-            outPeak = std::max (outPeak, std::abs (left));
-            buffer.setSample (0, i, stereo ? left : 0.5f * (left + right));
-            if (stereo) buffer.setSample (1, i, right);
+            outPeak = std::max (outPeak, std::abs (buffer.getSample (0, i)));
         }
         note = engine.getNote();
         inLevel = inPeak; outLevel = outPeak;
@@ -122,7 +157,16 @@ public:
     std::atomic<float> inLevel { 0.0f }, outLevel { 0.0f };
 
 private:
+    enum { kMode, kVoices, kKey, kScale, kTone, kClarity, kDry, kFx, kRetune, kHumanize, kTranspose,
+           kRobot, kFormant, kIn, kOut, kPower, kInt1, kInt2, kInt3, kInt4, kCount };
+    float value (int id) const { return raw[id]->load(); }
+
     digi::Engine engine;
+    std::atomic<float>* raw[kCount] {};
+    std::vector<float> delayLine[2];
+    size_t delayPos = 0;
+    float bypassMix = 0.0f;
+    juce::SmoothedValue<float> inGain { 1.0f }, outGain { 1.0f };
 };
 
 #include "Editor.h"

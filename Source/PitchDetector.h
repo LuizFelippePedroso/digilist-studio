@@ -49,10 +49,19 @@ public:
             const float den = a - 2.0f * b + c;
             return (float) lag + (den != 0.0f ? 0.5f * (a - c) / den : 0.0f);
         }
+        // Sem vale claro (voz soprosa): usa o melhor vale, se ainda for razoavel
+        int best = minPeriod;
+        for (int lag = minPeriod + 1; lag < maxPeriod; ++lag) if (diff[(size_t) lag] < diff[(size_t) best]) best = lag;
+        if (diff[(size_t) best] < 0.3f && best > minPeriod && best + 1 < maxPeriod)
+        {
+            const float a = diff[(size_t) best - 1], b = diff[(size_t) best], c = diff[(size_t) best + 1];
+            const float den = a - 2.0f * b + c;
+            return (float) best + (std::abs (den) > 1.0e-9f ? 0.5f * (a - c) / den : 0.0f);
+        }
         return 0.0f;
     }
 
-public:
+private:
     float threshold = 0.10f;      // quanto menor, mais exigente (mais seguro com varias vozes juntas)
 private:
     double sampleRate = 44100.0;
