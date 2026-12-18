@@ -42,7 +42,7 @@ public:
         sampleRate = newSampleRate;
         maxPeriod = (int) (sampleRate / 80.0);          // nota mais grave: 80 Hz
         latency = maxPeriod * 9 / 4;
-        hop = std::max (64, (int) (sampleRate / 170.0));
+        hop = std::max (64, (int) (sampleRate / 130.0));
         detector.prepare (sampleRate, maxPeriod);
         input.assign (size, 0.0f);
         for (auto& s : shifters) { s.output.assign (size, 0.0f); s.line.assign (size, 0.0f); }
@@ -75,6 +75,7 @@ public:
     void setKey (int newKey, int newScale)                { key = newKey; scale = newScale; }
     void setVoice (int v, const VoiceSettings& settings)  { shifters[(size_t) v].set = settings; }
     void setSpeed (float speed01)                         { speed = speed01; }
+    void setTune (float newHumanize, float newTranspose)  { humanize = newHumanize; transposeSemi = newTranspose; }
     void setSmooth (bool shouldFollow)                    { smooth = shouldFollow; }   // Bending
     void setMode (Mode newMode)                           { mode = newMode; }
     void setChord (int root, int type)                    { chordRoot = root; chordType = type; }
@@ -138,7 +139,7 @@ public:
     }
 
 private:
-    static constexpr int size = 1 << 17, mask = size - 1;
+    static constexpr int size = 1 << 15, mask = size - 1;
     static size_t index (long long t) { return (size_t) (t & mask); }
 
     struct Shifter
@@ -275,7 +276,7 @@ private:
         }
 
         // Correcao: leva a sua voz ate a nota da escala, na velocidade escolhida
-        const float wanted = (float) harmonyNote (sungNote, key, scale, 0) - midi;
+        const float wanted = ((float) harmonyNote (sungNote, key, scale, 0) - midi) * (1.0f - 0.7f * humanize) + transposeSemi;
         const float tau = 0.001f + 0.3f * (1.0f - speed) * (1.0f - speed);
         cents = -100.0f * wanted;
         correction += (1.0f - std::exp (-(float) hop / ((float) sampleRate * tau))) * (wanted - correction);
@@ -331,6 +332,7 @@ private:
     long long time = 0, lastMark = 0, holdMark = 0;
     int maxPeriod = 551, latency = 1240, hop = 256, counter = 0, markIndex = 0;
     int key = 0, scale = 0, sungNote = -1;
+    float humanize = 0.0f, transposeSemi = 0.0f;
     float cents = 0.0f, period = 256.0f, gain = 0.0f, correction = 0.0f, speed = 0.5f;
     std::uint32_t seed = 2463534242u;
     bool voiced = false, smooth = true;

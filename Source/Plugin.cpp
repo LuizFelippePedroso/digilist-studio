@@ -21,6 +21,11 @@ static APVTS::ParameterLayout createLayout()
     knob ("clarity", "Clareza", 50.0f);
     knob ("dry", "Voz limpa", 0.0f);
     knob ("fx", "Efeito", 80.0f);
+    knob ("retune", "Retune Speed", 0.0f);
+    knob ("humanize", "Humanize", 0.0f);
+    l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "transpose", 2 }, "Transpose",
+          juce::NormalisableRange<float> (-12.0f, 12.0f, 1.0f), 0.0f));
+    knob ("robot", "Robo", 30.0f);
     knob ("in", "Input Level", 50.0f);
     knob ("out", "Output Level", 50.0f);
     choice ("power", "Power", { "Off", "On" }, 1);
@@ -58,6 +63,8 @@ public:
         c.key = (int) v ("key");     c.scale = (int) v ("scale");
         c.tone = v ("tone") * 0.01f; c.clarity = v ("clarity") * 0.01f;
         c.dry = v ("dry") * 0.01f;   c.fx = v ("fx") * 0.01f;
+        c.retune = v ("retune") * 0.01f; c.humanize = v ("humanize") * 0.01f;
+        c.transpose = v ("transpose");   c.robot = v ("robot") * 0.01f;
         engine.set (c);
         const bool on = v ("power") > 0.5f;
         const float inGain = v ("in") * 0.02f, outGain = v ("out") * 0.02f;

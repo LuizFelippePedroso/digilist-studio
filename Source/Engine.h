@@ -5,7 +5,7 @@
 
 namespace digi
 {
-struct Controls { int mode = 0, voices = 2, key = 0, scale = 0; float tone = 0.7f, clarity = 0.5f, dry = 0.0f, fx = 0.8f; };
+struct Controls { int mode = 0, voices = 2, key = 0, scale = 0; float tone = 0.7f, clarity = 0.5f, dry = 0.0f, fx = 0.8f, retune = 0.0f, humanize = 0.0f, transpose = 0.0f, robot = 0.3f; };
 
 class Engine
 {
@@ -45,7 +45,8 @@ public:
         dirty = dirty || c.voices != ctl.voices || c.key != ctl.key || c.scale != ctl.scale;
         if (c.key != ctl.key) hist = {};
         ctl = c;
-        harmony.setSpeed (1.0f);
+        harmony.setSpeed (1.0f - c.retune);        // retune 0 = trava na hora (efeito estalado)
+        harmony.setTune (c.humanize, c.transpose);
         harmony.setSmooth (true);
         harmony.setKey (effectiveKey(), c.scale);
         harmony.setMode (Mode::scalic);
@@ -87,7 +88,8 @@ public:
         if (ctl.mode == 1)    // DIGITAL: voz natural + camada de vocoder suave + harmonias
         {
             const float soft = digitalLayer (voice);
-            const float lead = (0.7f * voice + 0.5f * soft) * ctl.fx;
+            const float tuned = f.corrected * f.gain + voice * (1.0f - f.gain);   // sua voz ja corrigida
+            const float lead = (0.85f * tuned + 0.9f * ctl.robot * soft) * ctl.fx;
             left += lead; right += lead;
             const float pan[] = { 0.3f, 0.7f, 0.4f, 0.6f };
             for (int v = 0; v < 4; ++v)

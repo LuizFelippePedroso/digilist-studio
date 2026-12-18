@@ -30,7 +30,7 @@ public:
         for (int lag = 1; lag <= maxPeriod; ++lag)
         {
             float sum = 0.0f;
-            for (int i = 0; i < maxPeriod; ++i)
+            for (int i = 0; i < maxPeriod; i += 2)     // metade das contas, mesma precisao pratica
             {
                 const float d = frame[i] - frame[i + lag];
                 sum += d * d;
