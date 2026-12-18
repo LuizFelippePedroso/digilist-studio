@@ -1,6 +1,7 @@
 // Junta o motor de harmonia (modo Vocalist) com um vocoder LPC (modo Robo)
 #pragma once
 #include "Harmonizer.h"
+#include "Vocoder.h"
 
 namespace digi
 {
@@ -15,19 +16,19 @@ public:
         dec = std::max (1, (int) std::lround (newRate / 11025.0));
         light.prepare (newRate / dec, (int) (newRate / dec / 75.0));
         low.assign ((size_t) light.frameSize(), 0.0f);
-        acc = 0; dc = lp1 = lp2 = voicedMix = inPow = outPow = 0; tick = 0; voicedNow = false; hang = 0; keys = { -1, -1, -1, -1 }; history = {}; hz = target_ = {}; dirty = true; seed = 1;
+        acc = 0; dc = lp1 = lp2 = voicedMix = 0; tick = 0; voicedNow = false; hang = 0; keys = { -1, -1, -1, -1 }; history = {}; hz = target_ = {}; dirty = true; seed = 1;
         harmony.prepare (newRate);
         latency = harmony.getLatency();
         audio.assign ((size_t) latency, 0.0f);
         notes.assign ((size_t) latency, -1);
-        window.assign ((size_t) (rate * 0.023f), 0.0f);
-        order = std::min (48, (int) (rate / 1500.0f) + 4);
-        pos = write = count = 0;
+        pos = 0;
         note = tracked = -1;
-        k = target = state = {};
-        phase = {};
-        gain = gainTarget = level = lp = hp1 = hp2 = last1 = last2 = lastSaw = 
-        carrierPower = 0.3f;
+        hp1 = hp2 = last1 = last2 = 0.0f;
+        lpL = lpR = dlp = 0.0f; digitalBase = -2; hang = 0;
+        levL = levR = levD = {};
+        robotCarrier.prepare (rate); digitalCarrier.prepare (rate);
+        for (auto& v : robotVocoder) { v.prepare (rate); v.setTimes (1.5f, 18.0f); v.setFormant (1.12f); }   // articulacao precisa, timbre metalico
+        digitalVocoder.prepare (rate); digitalVocoder.setTimes (6.0f, 55.0f);                           // ataques suaves
     }
     int getLatency() const { return latency; }
     int getNote() const    { return note; }
@@ -83,24 +84,27 @@ public:
         }
 
         left = right = voice * ctl.dry;
-        if (ctl.mode == 1)                               // Digital: voz travada no tom + harmonias
+        if (ctl.mode == 1)    // DIGITAL: voz natural + camada de vocoder suave + harmonias
         {
-            const float lead = voice * ctl.fx * 0.8f;          // sua voz passa natural, sem afinador
+            const float soft = digitalLayer (voice);
+            const float lead = (0.7f * voice + 0.5f * soft) * ctl.fx;
             left += lead; right += lead;
-            const float pan[] = { 0.2f, 0.8f, 0.35f, 0.65f };
+            const float pan[] = { 0.3f, 0.7f, 0.4f, 0.6f };
             for (int v = 0; v < 4; ++v)
             {
-                left  += f.voice[(size_t) v] * (1.0f - pan[v]) * ctl.fx;
-                right += f.voice[(size_t) v] * pan[v] * ctl.fx;
+                const float h = f.voice[(size_t) v] * 0.7f * ctl.fx;
+                left += h * (1.0f - pan[v]); right += h * pan[v];
             }
-            left = 0.95f * std::tanh (left); right = 0.95f * std::tanh (right);   // sem estourar
+            left = 0.95f * std::tanh (left); right = 0.95f * std::tanh (right);
             return;
         }
-        const float y = robot (voice) * ctl.fx;
-        left += y; right += y;
+        float rl, rr;
+        robot (voice, rl, rr);                                  // ROBO: vocoder multibanda
+        left += rl * ctl.fx; right += rr * ctl.fx;
     }
 
 private:
+    struct Level { float in = 0, out = 0, gain = 1.0f; };
     // Tom escolhido pelo usuario (0-11) ou, em "Auto", o tom que melhor encaixa nas notas cantadas
     int effectiveKey() const { return ctl.key < 12 ? ctl.key : autoKey; }
 
@@ -171,124 +175,87 @@ private:
         }
     }
 
-    float robot (float voice)
+    // ROBO: vocoder multibanda com portadora sintetizada na nota da escala
+    void robot (float voice, float& left, float& right)
     {
-        window[(size_t) write] = voice;
-        write = (write + 1) % (int) window.size();
-        if (++count >= 256) { count = 0; analyse(); }
-
         if (note >= 0 && note != held) { held = note; dirty = true; }
-        int count_ = 0;
+        int played = 0;
         std::array<int, 4> play {};
-        for (int h : keys) if (h >= 0) play[(size_t) count_++] = h;
+        for (int h : keys) if (h >= 0) play[(size_t) played++] = h;
         if (dirty)
         {
             dirty = false;
             const int steps[] = { 0, 2, 4, -100 };
-            for (int v = 0; v < 4; ++v)
-                target_[(size_t) v] = midiToHz ((float) (count_ > 0 ? play[(size_t) std::min (v, count_ - 1)]
-                                                       : (v == 0 ? held : harmonyNote (held, effectiveKey(), ctl.scale, steps[v]))));
+            const int voices = played > 0 ? played : ctl.voices;
+            for (int v = 0; v < voices; ++v)
+                robotCarrier.setNote (v, midiToHz ((float) (played > 0 ? play[(size_t) v] : harmonyNote (held, effectiveKey(), ctl.scale, steps[v]))));
+            robotCarrier.setCount (voices);
         }
-        const int voices = count_ > 0 ? count_ : ctl.voices;
-        auto blep = [] (float p, float inc)              // reduz o chiado digital
-        {
-            if (p < inc)        { const float t = p / inc;          return t + t - t * t - 1.0f; }
-            if (p > 1.0f - inc) { const float t = (p - 1.0f) / inc; return t * t + t + t + 1.0f; }
-            return 0.0f;
-        };
-        float saw = 0.0f;
-        for (int v = 0; v < voices; ++v)
-        {
-            auto& f = hz[(size_t) v];
-            if (f < 20.0f) f = target_[(size_t) v];      // primeira nota: sem escorregar do zero
-            f += 0.006f * (target_[(size_t) v] - f);
-            for (int d = 0; d < 2; ++d)
-            {
-                auto& p = phase[(size_t) (v * 2 + d)];
-                const float inc = std::max (20.0f, f) * (d == 0 ? 1.0025f : 0.9975f) / rate;
-                p += inc; if (p >= 1.0f) p -= 1.0f;
-                const float one = 2.0f * p - 1.0f - blep (p, inc);
-                float q = p + 0.5f; if (q >= 1.0f) q -= 1.0f;
-                const float two = 2.0f * q - 1.0f - blep (q, inc);
-                saw += one - 0.35f * two;
-            }
-        }
-        saw /= std::sqrt ((float) (voices * 2));
-        hang = voicedNow ? (int) (rate * 0.12f) : std::max (0, hang - 1);   // nao vira chiado em falhas curtas
-        voicedMix += 0.003f * ((hang > 0 || count_ > 0 ? 1.0f : 0.0f) - voicedMix);
+        hang = voicedNow ? (int) (rate * 0.12f) : std::max (0, hang - 1);
+        voicedMix += 0.004f * ((hang > 0 || played > 0 ? 1.0f : 0.0f) - voicedMix);
+
+        float cl, cr;
+        robotCarrier.next (0.004f, 0.003f, 0.45f, cl, cr);                 // notas trocam rapido, como num teclado
         seed = seed * 1664525u + 1013904223u;
-        saw = saw * voicedMix + ((float) (seed >> 16) / 32768.0f - 1.0f) * 0.3f * (1.0f - voicedMix);
-        const float flat = saw - 0.95f * lastSaw;
-        lastSaw = saw;
-        carrierPower += 0.001f * (flat * flat - carrierPower);
+        const float noise = ((float) (seed >> 16) / 32768.0f - 1.0f) * 0.5f;
+        cl = cl * voicedMix + noise * (1.0f - voicedMix);
+        cr = cr * voicedMix + noise * (1.0f - voicedMix);
 
-        // Filtro em trelica que copia o formato da sua boca para a portadora
-        gain += 0.01f * (gainTarget - gain);
-        float e = saw * gain / std::sqrt (carrierPower + 1.0e-6f);
-        for (int i = order - 1; i >= 0; --i)
+        float l = robotVocoder[0].process (voice, cl), r = robotVocoder[1].process (voice, cr);
+        const float fc = 1500.0f * std::pow (5.0f, ctl.tone);               // Brilho: 1,5 kHz a 7,5 kHz
+        const float k = 1.0f - std::exp (-6.2831853f * fc / rate);
+        lpL += k * (l - lpL); lpR += k * (r - lpR);
+        const float hf = consonants (voice) * ctl.clarity;                  // Clareza: sibilantes da voz original
+        const float a = leveled (voice, lpL, levL), b = leveled (voice, lpR, levR);
+        const float mid = 0.5f * (a + b), side = 0.5f * (a - b) * 0.25f;     // largura leve, como no aparelho
+        left = mid + side + hf; right = mid - side + hf;
+    }
+
+    // DIGITAL: camada suave de vocoder com acorde da escala, junto com a voz natural e as harmonias
+    float digitalLayer (float voice)
+    {
+        const int base = note;
+        if (base != digitalBase || dirty)
         {
-            k[(size_t) i] += 0.01f * (target[(size_t) i] - k[(size_t) i]);
-            e -= k[(size_t) i] * state[(size_t) i];
-            state[(size_t) i + 1] = state[(size_t) i] + k[(size_t) i] * e;
+            digitalBase = base;
+            const int steps[] = { 0, 2, 4 };
+            for (int v = 0; v < 3; ++v) digitalCarrier.setNote (v, midiToHz ((float) (base >= 0 ? harmonyNote (base, effectiveKey(), ctl.scale, steps[v]) : 60)));
+            digitalCarrier.setCount (3);
+            dirty = false;
         }
-        state[0] = e;
-        lp += (0.15f + 0.85f * ctl.tone * ctl.tone) * (e - lp);
+        float cl, cr;
+        digitalCarrier.next (0.0008f, 0.002f, 0.0f, cl, cr);               // desliza entre as notas
+        const float y = digitalVocoder.process (voice, 0.5f * (cl + cr));
+        const float fc = 1200.0f * std::pow (4.0f, ctl.tone);
+        dlp += (1.0f - std::exp (-6.2831853f * fc / rate)) * (y - dlp);
+        return leveled (voice, dlp, levD);
+    }
 
-        // Consoantes: agudos da voz original, para entender as palavras
+    float consonants (float voice)
+    {
         const float a = std::exp (-6.2831853f * 3500.0f / rate);
         const float h = a * (hp1 + voice - last1);
         last1 = voice; hp1 = h;
         hp2 = a * (hp2 + h - last2); last2 = h;
-
-        const float out = lp + hp2 * ctl.clarity;
-        inPow += 0.002f * (voice * voice - inPow);       // o robo acompanha o volume da sua voz
-        outPow += 0.002f * (out * out - outPow);
-        const float match = std::clamp (std::sqrt (inPow / (outPow + 1.0e-9f)), 0.05f, 4.0f);
-        level += 0.002f * (match - level);
-        return 0.95f * std::tanh (out * level * 1.2f);
+        return hp2;
     }
 
-    void analyse()
+    // Mantem o volume do efeito parecido com o da voz que entrou
+    static float leveled (float voice, float out, Level& s)
     {
-        const int n = (int) window.size();
-        std::array<double, 49> r {};
-        std::array<float, 8192> w {};
-        float previous = 0.0f;
-        for (int i = 0; i < n; ++i)
-        {
-            const float s = window[(size_t) ((write + i) % n)];
-            const float hann = 0.5f - 0.5f * std::cos (6.2831853f * (float) i / (float) (n - 1));
-            w[(size_t) i] = (s - 0.95f * previous) * hann;
-            previous = s;
-        }
-        for (int lag = 0; lag <= order; ++lag)
-            for (int i = lag; i < n; ++i) r[(size_t) lag] += (double) w[(size_t) i] * w[(size_t) (i - lag)];
-
-        target = {};
-        if (r[0] < 1.0e-7) { gainTarget = 0.0f; return; }
-        r[0] *= 1.001;
-        for (int lag = 1; lag <= order; ++lag)
-        {
-            const double t = 6.283185 * 70.0 * lag / rate;
-            r[(size_t) lag] *= std::exp (-0.5 * t * t);
-        }
-        std::array<double, 49> a {}, b {};               // Levinson-Durbin
-        double error = r[0];
-        for (int i = 1; i <= order; ++i)
-        {
-            double sum = r[(size_t) i];
-            for (int j = 1; j < i; ++j) sum += a[(size_t) j] * r[(size_t) (i - j)];
-            const double ref = std::clamp (-sum / error, -0.98, 0.98);
-            b = a;
-            for (int j = 1; j < i; ++j) a[(size_t) j] = b[(size_t) j] + ref * b[(size_t) (i - j)];
-            a[(size_t) i] = ref;
-            target[(size_t) (i - 1)] = (float) ref;
-            error *= 1.0 - ref * ref;
-        }
-        gainTarget = (float) std::sqrt (error / (0.375 * n));
+        s.in += 0.0004f * (voice * voice - s.in);
+        s.out += 0.0004f * (out * out - s.out);
+        const float match = std::clamp (std::sqrt (s.in / (s.out + 1.0e-9f)), 0.05f, 6.0f);
+        s.gain += 0.001f * (match - s.gain);
+        return 0.95f * std::tanh (out * s.gain);
     }
 
     Harmonizer harmony;
+    Carrier robotCarrier, digitalCarrier;
+    std::array<Vocoder, 2> robotVocoder;
+    Vocoder digitalVocoder;
+    float lpL = 0, lpR = 0, dlp = 0;
+    int digitalBase = -2;
     PitchDetector light;
     std::vector<float> low;
     std::array<float, 5> history {};
@@ -304,12 +271,10 @@ private:
     float autoScore = 0.0f;
     std::uint32_t seed = 1;
     Controls ctl;
-    std::vector<float> audio, window;
+    std::vector<float> audio;
     std::vector<int> notes;
-    std::array<float, 49> k {}, target {}, state {};
-    std::array<float, 8> phase {};
-    float rate = 44100, gain = 0, gainTarget = 0, level = 0, lp = 0, hp1 = 0, hp2 = 0,
-          last1 = 0, last2 = 0, lastSaw = 0, carrierPower = 0.3f;
-    int latency = 1, order = 33, pos = 0, write = 0, count = 0, note = -1, held = 60;
+    float rate = 44100, hp1 = 0, hp2 = 0, last1 = 0, last2 = 0;
+    Level levL, levR, levD;
+    int latency = 1, pos = 0, note = -1, held = 60;
 };
 }
