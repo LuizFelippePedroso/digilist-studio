@@ -15,7 +15,7 @@ public:
         dec = std::max (1, (int) std::lround (newRate / 11025.0));
         light.prepare (newRate / dec, (int) (newRate / dec / 75.0));
         low.assign ((size_t) light.frameSize(), 0.0f);
-        acc = 0; dc = lp1 = lp2 = voicedMix = inPow = outPow = 0; tick = 0; voicedNow = false; keys = { -1, -1, -1, -1 }; history = {}; hz = target_ = {}; dirty = true; seed = 1;
+        acc = 0; dc = lp1 = lp2 = voicedMix = inPow = outPow = 0; tick = 0; voicedNow = false; hang = 0; keys = { -1, -1, -1, -1 }; history = {}; hz = target_ = {}; dirty = true; seed = 1;
         harmony.prepare (newRate);
         latency = harmony.getLatency();
         audio.assign ((size_t) latency, 0.0f);
@@ -42,9 +42,11 @@ public:
     void set (const Controls& c)
     {
         dirty = dirty || c.voices != ctl.voices || c.key != ctl.key || c.scale != ctl.scale;
+        if (c.key != ctl.key) hist = {};
         ctl = c;
         harmony.setSpeed (1.0f);
-        harmony.setKey (c.key, c.scale);
+        harmony.setSmooth (true);
+        harmony.setKey (effectiveKey(), c.scale);
         harmony.setMode (Mode::scalic);
         const int interval[] = { 6, 8, 4, 0 };          // 3a, 5a, 3a abaixo, oitava abaixo
         for (int v = 0; v < 4; ++v)
@@ -71,11 +73,19 @@ public:
         note = notes[(size_t) pos];
         notes[(size_t) pos] = shown;
         pos = (pos + 1) % latency;
+        if (++autoTick >= 512)
+        {
+            autoTick = 0;
+            for (auto& h : hist) h *= 0.99942f;                        // esquece devagar (~14 s)
+            const int raw = ctl.mode == 1 ? harmony.getSungNote() : rawNote;
+            if (raw >= 0) hist[(size_t) (raw % 12)] += 1.0f;
+            updateAutoKey();
+        }
 
         left = right = voice * ctl.dry;
         if (ctl.mode == 1)                               // Digital: voz travada no tom + harmonias
         {
-            const float lead = (f.corrected * f.gain + voice * (1.0f - f.gain)) * ctl.fx * 0.8f;
+            const float lead = voice * ctl.fx * 0.8f;          // sua voz passa natural, sem afinador
             left += lead; right += lead;
             const float pan[] = { 0.2f, 0.8f, 0.35f, 0.65f };
             for (int v = 0; v < 4; ++v)
@@ -91,6 +101,42 @@ public:
     }
 
 private:
+    // Tom escolhido pelo usuario (0-11) ou, em "Auto", o tom que melhor encaixa nas notas cantadas
+    int effectiveKey() const { return ctl.key < 12 ? ctl.key : autoKey; }
+
+    void updateAutoKey()
+    {
+        if (ctl.key < 12) return;
+        static const float major[] = { 6.35f, 2.23f, 3.48f, 2.33f, 4.38f, 4.09f, 2.52f, 5.19f, 2.39f, 3.66f, 2.29f, 2.88f };
+        static const float minor[] = { 6.33f, 2.68f, 3.52f, 5.38f, 2.60f, 3.53f, 2.54f, 4.75f, 3.98f, 2.69f, 3.34f, 3.17f };
+        float total = 0.0f;
+        for (float h : hist) total += h;
+        if (total < 60.0f) return;                                      // ainda ouvindo
+        const float mean = total / 12.0f;
+        float bestScore = -2.0f; int bestMajor = autoMajor;
+        for (int k = 0; k < 12; ++k)
+            for (int isMinor = 0; isMinor < 2; ++isMinor)
+            {
+                const float* prof = isMinor ? minor : major;
+                float xy = 0, xx = 0, yy = 0, my = 0;
+                for (int i = 0; i < 12; ++i) my += prof[i] / 12.0f;
+                for (int i = 0; i < 12; ++i)
+                {
+                    const float x = hist[(size_t) ((i + k) % 12)] - mean, y = prof[i] - my;
+                    xy += x * y; xx += x * x; yy += y * y;
+                }
+                const float score = xy / std::sqrt (xx * yy + 1.0e-9f);
+                if (score > bestScore) { bestScore = score; bestMajor = isMinor ? (k + 3) % 12 : k; }   // menor vira a maior relativa
+            }
+        if (bestMajor == autoMajor) return;
+        if (autoMajor >= 0 && bestScore < autoScore + 0.03f) return;    // so troca de tom com folga
+        autoMajor = bestMajor; autoScore = bestScore;
+        const bool minorScale = ctl.scale == 1 || ctl.scale == 6 || ctl.scale == 7;
+        autoKey = minorScale ? (autoMajor + 9) % 12 : ctl.scale == 5 ? (autoMajor + 2) % 12 : autoMajor;
+        harmony.setKey (autoKey, ctl.scale);
+        dirty = true;
+    }
+
     void track (float x)
     {
         const float c = 1.0f - std::exp (-6.2831853f * 1400.0f / rate);
@@ -104,19 +150,20 @@ private:
         std::copy (low.begin() + step, low.end(), low.begin());
         acc -= step;
         voicedNow = p > 0.0f;
-        if (! voicedNow) return;
+        if (! voicedNow) { rawNote = -1; return; }
         std::rotate (history.begin(), history.begin() + 1, history.end());
         history.back() = hzToMidi (rate / (float) dec / p);
         if (tracked < 0) history.fill (history.back());
         auto sorted = history;
         std::sort (sorted.begin(), sorted.end());
         const float m = sorted[2];
+        rawNote = (int) std::lround (m);
 
         int best = -1;                                   // nota da escala mais proxima
         for (int n = (int) m - 3; n <= (int) m + 4; ++n)
-            if (harmonyNote (n, ctl.key, ctl.scale, 0) == n && (best < 0 || std::abs (m - (float) n) < std::abs (m - (float) best)))
+            if (harmonyNote (n, effectiveKey(), ctl.scale, 0) == n && (best < 0 || std::abs (m - (float) n) < std::abs (m - (float) best)))
                 best = n;
-        const bool stale = tracked < 0 || harmonyNote (tracked, ctl.key, ctl.scale, 0) != tracked;
+        const bool stale = tracked < 0 || harmonyNote (tracked, effectiveKey(), ctl.scale, 0) != tracked;
         if (stale || std::abs (m - (float) best) < std::abs (m - (float) tracked) - 0.35f)
         {
             tracked = best;
@@ -140,7 +187,7 @@ private:
             const int steps[] = { 0, 2, 4, -100 };
             for (int v = 0; v < 4; ++v)
                 target_[(size_t) v] = midiToHz ((float) (count_ > 0 ? play[(size_t) std::min (v, count_ - 1)]
-                                                       : (v == 0 ? held : harmonyNote (held, ctl.key, ctl.scale, steps[v]))));
+                                                       : (v == 0 ? held : harmonyNote (held, effectiveKey(), ctl.scale, steps[v]))));
         }
         const int voices = count_ > 0 ? count_ : ctl.voices;
         auto blep = [] (float p, float inc)              // reduz o chiado digital
@@ -167,9 +214,10 @@ private:
             }
         }
         saw /= std::sqrt ((float) (voices * 2));
-        voicedMix += 0.003f * ((voicedNow || count_ > 0 ? 1.0f : 0.0f) - voicedMix);
+        hang = voicedNow ? (int) (rate * 0.12f) : std::max (0, hang - 1);   // nao vira chiado em falhas curtas
+        voicedMix += 0.003f * ((hang > 0 || count_ > 0 ? 1.0f : 0.0f) - voicedMix);
         seed = seed * 1664525u + 1013904223u;
-        saw = saw * voicedMix + ((float) (seed >> 16) / 32768.0f - 1.0f) * 0.5f * (1.0f - voicedMix);
+        saw = saw * voicedMix + ((float) (seed >> 16) / 32768.0f - 1.0f) * 0.3f * (1.0f - voicedMix);
         const float flat = saw - 0.95f * lastSaw;
         lastSaw = saw;
         carrierPower += 0.001f * (flat * flat - carrierPower);
@@ -250,6 +298,10 @@ private:
     std::array<int, 4> keys { -1, -1, -1, -1 };
     int dec = 4, tick = 0, acc = 0, tracked = -1;
     bool dirty = true;
+    int hang = 0;
+    std::array<float, 12> hist {};
+    int autoKey = 0, autoMajor = -1, autoTick = 0, rawNote = -1;
+    float autoScore = 0.0f;
     std::uint32_t seed = 1;
     Controls ctl;
     std::vector<float> audio, window;

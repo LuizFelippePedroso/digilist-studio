@@ -41,7 +41,7 @@ public:
 
         for (int lag = minPeriod; lag < maxPeriod; ++lag)
         {
-            if (diff[(size_t) lag] >= 0.15f) continue;
+            if (diff[(size_t) lag] >= threshold) continue;
             while (lag + 1 < maxPeriod && diff[(size_t) lag + 1] < diff[(size_t) lag]) ++lag;
 
             // Ajuste fino entre amostras (parabola)
@@ -52,6 +52,8 @@ public:
         return 0.0f;
     }
 
+public:
+    float threshold = 0.10f;      // quanto menor, mais exigente (mais seguro com varias vozes juntas)
 private:
     double sampleRate = 44100.0;
     int maxPeriod = 551, minPeriod = 40;

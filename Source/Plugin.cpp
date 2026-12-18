@@ -14,7 +14,7 @@ static APVTS::ParameterLayout createLayout()
           juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), start)); };
     choice ("mode", "Modo", { "Robo", "Digital" }, 0);
     choice ("voices", "Vozes", { "Solo", "Dupla", "Trio", "Quarteto" }, 0);
-    choice ("key", "Tom", { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, 0);
+    choice ("key", "Tom", { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B", "Auto" }, 12);
     choice ("scale", "Escala", { "Major", "Minor", "Whole Tone", "Diminished", "Blues",
                                  "Dorian", "Harmonic Minor", "Melodic Minor" }, 0);
     knob ("tone", "Brilho", 80.0f);

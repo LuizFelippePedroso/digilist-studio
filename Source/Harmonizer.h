@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <vector>
 #include "PitchDetector.h"
@@ -68,11 +69,13 @@ public:
 
     int getLatency() const         { return latency; }
     int getSungNote() const        { return voiced ? sungNote : -1; }
+    float getSungMidi() const      { return voiced ? lastMidi : -1.0f; }
     int getVoiceNote (int v) const { return voiced ? shifters[(size_t) v].note : -1; }
 
     void setKey (int newKey, int newScale)                { key = newKey; scale = newScale; }
     void setVoice (int v, const VoiceSettings& settings)  { shifters[(size_t) v].set = settings; }
     void setSpeed (float speed01)                         { speed = speed01; }
+    void setSmooth (bool shouldFollow)                    { smooth = shouldFollow; }   // Bending
     void setMode (Mode newMode)                           { mode = newMode; }
     void setChord (int root, int type)                    { chordRoot = root; chordType = type; }
     void setPortamento (float rate)                       { portamento = rate; }   // 0 a 10
@@ -95,7 +98,12 @@ public:
         {
             auto& s = shifters[(size_t) i];
             if (i < kVoices && ! isActive (i) && s.env < 0.001f)   // voz parada nao gasta processador
-            { s.synthMark = (double) outPos; continue; }
+            {
+                s.synthMark = (double) outPos;
+                s.output[index (outPos)] = 0.0f;
+                s.line[index (time)] = 0.0f;
+                continue;
+            }
             s.ratio += 0.005f * (s.target - s.ratio);
             if (i < kVoices && (time & 31) == 0) modulate (s);
 
@@ -207,11 +215,29 @@ private:
         if (time < n) return;
         for (int i = 0; i < n; ++i) frame[(size_t) i] = input[index (time - n + 1 + i)];
 
-        const float p = detector.detect (frame.data());
-        if (p <= 0.0f) { voiced = false; return; }
+        float p = detector.detect (frame.data());
+        if (p <= 0.0f)
+        {
+            if (++misses < 4) return;                   // falha curta (consoante, ruido): segura a nota por ~20 ms
+            voiced = false; jumpCount = 0; return;
+        }
+        misses = 0;
 
+        // Filtro de seguranca: um salto de mais de 5 semitons so vale se se repetir (evita erros de oitava e ruido)
+        float midi = hzToMidi ((float) sampleRate / p);
+        if (voiced && std::abs (midi - lastMidi) > 5.0f)
+        {
+            jumpCount = std::abs (midi - jumpMidi) < 1.0f ? jumpCount + 1 : 1;
+            jumpMidi = midi;
+            if (jumpCount < 3) return;                  // ignora este quadro e segura a nota anterior
+        }
+        jumpCount = 0;
+        if (! voiced) recent = { midi, midi, midi };
+        recent = { recent[1], recent[2], midi };
+        if (voiced) midi = std::max (std::min (recent[0], recent[1]), std::min (std::max (recent[0], recent[1]), recent[2]));   // mediana de 3
+        lastMidi = midi;
+        p = (float) sampleRate / midiToHz (midi);
         period = p;
-        const float midi = hzToMidi ((float) sampleRate / p);
         const bool newPhrase = ! voiced;
         bool newNote = newPhrase;
         // Histerese: so troca de nota quando a voz realmente saiu dela
@@ -243,7 +269,9 @@ private:
             const float a = jump ? 1.0f : 1.0f - std::exp (-(float) hop / ((float) sampleRate * 0.03f * portamento));
             s.glide += a * ((float) wantedNote - s.glide);
             s.note = wantedNote;
-            s.target = std::clamp (midiToHz (s.glide) * p / (float) sampleRate, 0.25f, 4.0f);
+            // Smooth: a voz mantem o intervalo e acompanha vibrato e deslizes do cantor
+            const float pitch = (smooth && mode != Mode::vocoder) ? s.glide + (midi - (float) sungNote) : s.glide;
+            s.target = std::clamp (midiToHz (pitch) * p / (float) sampleRate, 0.25f, 4.0f);
         }
 
         // Correcao: leva a sua voz ate a nota da escala, na velocidade escolhida
@@ -305,7 +333,11 @@ private:
     int key = 0, scale = 0, sungNote = -1;
     float cents = 0.0f, period = 256.0f, gain = 0.0f, correction = 0.0f, speed = 0.5f;
     std::uint32_t seed = 2463534242u;
-    bool voiced = false;
+    bool voiced = false, smooth = true;
+    int misses = 0;
+    float lastMidi = 0.0f, jumpMidi = 0.0f;
+    int jumpCount = 0;
+    std::array<float, 3> recent {};
     Mode mode = Mode::scalic;
     int chordRoot = 0, chordType = 0;
     float portamento = 0.0f, bend = 0.0f;
