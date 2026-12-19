@@ -34,7 +34,7 @@ public:
         notes.assign ((size_t) latency, -1);
         pos = 0;
         note = tracked = -1;
-        hp1 = hp2 = last1 = last2 = 0.0f;
+        hp1 = hp2 = last1 = last2 = 0.0f; conf = 0.0f; voiceHold = 0;
         lpL = lpR = dlp = 0.0f; digitalBase = -2; hang = 0;
         levL = levR = levD = {};
         robotCarrier.prepare (rate); digitalCarrier.prepare (rate);
@@ -44,6 +44,10 @@ public:
     int getLatency() const { return latency; }
     void midiClear() { keys = { -1, -1, -1, -1 }; dirty = true; }
     int getNote() const    { return note; }
+    float getConfidence() const { return conf; }
+    float getClarity() const { return clarity; }
+    float getJitter() const { return ctl.mode >= 1 ? harmony.getJitter() : jitterRobo; }
+    void setClarityMin (float v) { clarityMin = v; }
     int heldKeys() const   { int n = 0; for (int h : keys) n += h >= 0; return n; }
     // Opcional: teclas MIDI presas mandam nas notas do robo
     void midi (int n, bool on)
@@ -110,6 +114,15 @@ public:
         audio[(size_t) pos] = x0;
         const int shown = ctl.mode >= 1 ? harmony.getSungNote() : tracked;
         note = notes[(size_t) pos];
+        // Inteligencia de voz: so processa onde ha voz cantada com nota clara. Sussurro, ruido e gritos sujos passam intactos
+        const float clarityNow = ctl.mode >= 1 ? harmony.getClarity() : light.lastClarity();
+        if (clarityNow > 0.0f) clarity += 0.0004f * (clarityNow - clarity);            // clareza media da nota (~50 ms)
+        const bool pitched = (ctl.mode >= 1 ? harmony.isVoiced() : voicedNow) && clarity > clarityMin;
+        voiceHold = pitched ? (int) (rate * 0.14f) : std::max (0, voiceHold - 1);
+        const float jit = ctl.mode >= 1 ? harmony.getJitter() : jitterRobo;
+        const float reliable = std::clamp ((0.35f - jit) / 0.15f, 0.0f, 1.0f);        // nota instavel = nao confia
+        const float target = voiceHold > 0 ? reliable : 0.0f;
+        conf += (target > conf ? 0.01f : 0.003f) * (target - conf);
         notes[(size_t) pos] = shown;
         pos = (pos + 1) % latency;
         if (++autoTick >= 512)
@@ -121,7 +134,7 @@ public:
             updateAutoKey();
         }
 
-        left = right = voice * cur.dry;
+        left = right = voice * (cur.dry * conf + 0.9f * (1.0f - conf));
         if (ctl.mode >= 1)
         {
             const float tuned = f.corrected * f.gain + voice * (1.0f - f.gain);      // sua voz ja corrigida
@@ -130,13 +143,13 @@ public:
             else if (ctl.mode == 2) lead = 0.85f * voice;                                              // HARMONY
             else if (ctl.mode == 3) lead = tuned;                                                      // PITCH
             else                    lead = voice * (1.0f - f.gain);                                    // FORMANT (consoantes)
-            lead *= cur.fx;
+            lead *= cur.fx * conf;
             left += lead; right += lead;
             for (int v = 0; v < 4; ++v)
             {
                 lvl[(size_t) v] += 0.002f * (ctl.vc[(size_t) v].level - lvl[(size_t) v]);        // nivel e pan por voz, suavizados
                 pnn[(size_t) v] += 0.002f * (0.5f + 0.5f * ctl.vc[(size_t) v].pan - pnn[(size_t) v]);
-                const float h = f.voice[(size_t) v] * (ctl.mode == 4 ? 1.0f : lvl[(size_t) v]) * cur.fx;
+                const float h = f.voice[(size_t) v] * (ctl.mode == 4 ? 1.0f : lvl[(size_t) v]) * cur.fx * conf;
                 const float p = ctl.mode == 4 ? 0.5f : pnn[(size_t) v];
                 left += h * (1.0f - p); right += h * p;
             }
@@ -145,7 +158,7 @@ public:
         }
         float rl, rr;
         robot (voice, rl, rr);                                  // ROBO: vocoder multibanda
-        left += rl * cur.fx; right += rr * cur.fx;
+        left += rl * cur.fx * conf; right += rr * cur.fx * conf;
     }
 
 private:
@@ -206,6 +219,14 @@ private:
         auto sorted = history;
         std::sort (sorted.begin(), sorted.end());
         const float m = sorted[2];
+        {   // oscilacao da nota (mesma medida do modo Digital): voz estavel e baixa, ruido e gritos sujos sao altos
+            ring[(size_t) (ringPos++ & 7)] = m;
+            auto s2 = ring; std::sort (s2.begin(), s2.end());
+            const float med = 0.5f * (s2[3] + s2[4]);
+            std::array<float, 8> dev; for (int i = 0; i < 8; ++i) dev[(size_t) i] = std::abs (ring[(size_t) i] - med);
+            std::sort (dev.begin(), dev.end());
+            jitterRobo += 0.15f * (0.5f * (dev[3] + dev[4]) - jitterRobo);
+        }
         rawNote = (int) std::lround (m);
 
         int best = -1;                                   // nota da escala mais proxima
@@ -339,7 +360,11 @@ private:
     std::array<int, 4> keys { -1, -1, -1, -1 };
     int dec = 4, tick = 0, acc = 0, tracked = -1;
     bool dirty = true;
-    int hang = 0;
+    int hang = 0, voiceHold = 0;
+    std::array<float, 8> ring {};
+    int ringPos = 0;
+    float jitterRobo = 0.0f;
+    float conf = 0.0f, clarity = 0.9f, clarityMin = 0.0f;
     std::array<float, 12> hist {};
     int autoKey = 0, autoMajor = -1, autoTick = 0, rawNote = -1;
     float autoScore = 0.0f;

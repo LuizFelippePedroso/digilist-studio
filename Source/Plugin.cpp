@@ -84,9 +84,8 @@ static const std::vector<Preset>& factoryPresets()
         // Vocoder LPC (estilo Talker), consoantes limpas
         { "Harder Better (estilo Talker)", { { "mode", 0 }, { "rtype", 0 }, { "voices", 0 }, { "fx", 100 }, { "tone", 85 }, { "clarity", 60 } } },
         // Voz com Auto-Tune audivel e dobras suaves
-        { "Fireflies (Auto-Tune suave)", { { "mode", 1 }, { "voices", 2 }, { "robot", 0 }, { "retune", 30 }, { "fx", 100 }, { "tone", 80 }, { "dry", 10 },
-            { "i1", 5 }, { "i2", 5 }, { "v1level", 45 }, { "v1pan", -50 }, { "v1detune", 8 }, { "v1timing", 14 },
-            { "v2level", 45 }, { "v2pan", 50 }, { "v2detune", -8 }, { "v2timing", 22 } } },
+        { "Fireflies (Auto-Tune suave)", { { "mode", 1 }, { "voices", 1 }, { "robot", 0 }, { "retune", 38 }, { "flex", 25 }, { "humanize", 25 }, { "fx", 100 }, { "tone", 70 }, { "dry", 0 },
+            { "formant", 0 }, { "transpose", 0 }, { "i1", 5 }, { "v1level", 32 }, { "v1pan", 40 }, { "v1gender", 0 }, { "v1detune", 5 }, { "v1timing", 15 } } },
         // Harmonizador usado como correcao dura, com formant deslocado
         { "Blue (estilo Eiffel 65)", { { "mode", 3 }, { "retune", 0 }, { "formant", 35 }, { "fx", 100 } } } };
     return p;

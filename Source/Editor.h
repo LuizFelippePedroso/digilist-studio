@@ -91,7 +91,7 @@ public:
         }
         g.setColour (juce::Colour (0xff00a6b8));
         g.fillRect (48, 70, 824, 3);
-        g.fillRect (48, 342, 824, 3);
+        g.fillRect (48, 350, 824, 3);
 
         text (g, "DigiList Studio", 50, 24, 280, 34, 30, juce::Colours::white, juce::Font::bold | juce::Font::italic);
         text (g, "PRESET", 350, 12, 290, 16, 10, juce::Colours::silver);
@@ -113,7 +113,7 @@ public:
         text (g, "IN", 414, 208, 26, 16, 11, juce::Colours::silver);
         text (g, "OUT", 444, 208, 30, 16, 11, juce::Colours::silver);
 
-        const char* labels[] = { "BRILHO", "CLAREZA", "VOZ LIMPA", "EFEITO", "INPUT", "OUTPUT", "RETUNE SPEED", "HUMANIZE", "TRANSPOSE", "ROBO", "FORMANT", "PORTAMENTO", "SCOOP", "FLEX-TUNE" };
+        const char* labels[] = { "BRILHO", "CLAREZA", "VOZ LIMPA", "EFEITO", "INPUT", "OUTPUT", "RETUNE", "HUMANIZE", "TRANSPOSE", "ROBO", "FORMANT", "PORTAM.", "SCOOP", "FLEX-TUNE" };
         for (int i = 0; i < 14; ++i) text (g, labels[i], sliders[i].getX(), sliders[i].getY() - 20, sliders[i].getWidth(), 18, 12, juce::Colours::white);
         for (int i = 0; i < 4; ++i)                    // intervalos de cada voz de harmonia
         {
@@ -152,11 +152,11 @@ public:
             boxes[i].setBounds (60 + i * 208, 390, 180, 30);
         }
         sliders[4].setBounds (792, 100, 70, 84);
-        sliders[5].setBounds (792, 198, 70, 84);
-        for (int i = 6; i < 10; ++i) sliders[i].setBounds (496 + (i - 6) * 70, 236, 68, 92);
-        sliders[10].setBounds (296, 236, 68, 92);
-        sliders[11].setBounds (140, 236, 68, 92);
-        sliders[12].setBounds (218, 236, 68, 92);
+        sliders[5].setBounds (792, 226, 70, 84);
+        for (int i = 6; i < 10; ++i) sliders[i].setBounds (496 + (i - 6) * 70, 254, 68, 92);
+        sliders[10].setBounds (296, 254, 68, 92);
+        sliders[11].setBounds (140, 254, 68, 92);
+        sliders[12].setBounds (218, 254, 68, 92);
         presetBox.setBounds (350, 32, 290, 26);
         boxes[8].setBounds (660, 32, 110, 26);
         boxes[9].setBounds (780, 32, 90, 26);
@@ -164,7 +164,7 @@ public:
         boxes[10].setBounds (420, 526, 150, 26);
         boxes[11].setBounds (590, 526, 150, 26);
         for (int k = 0; k < 6; ++k) sliders[14 + k].setBounds (60 + k * 134, 582, 100, 90);
-        sliders[13].setBounds (370, 236, 68, 92);
+        sliders[13].setBounds (370, 254, 68, 92);
     }
 
 private:

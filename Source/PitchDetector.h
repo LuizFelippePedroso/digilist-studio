@@ -16,6 +16,7 @@ public:
         diff.assign ((size_t) maxPeriod + 1, 0.0f);
     }
 
+    float lastClarity() const { return clarity_; }   // 1 = voz limpa e periodica, 0 = ruido, sussurro ou grito sujo
     int frameSize() const { return 2 * maxPeriod; }
 
     // frame tem frameSize() amostras. Devolve o periodo em amostras, ou 0 se nao ha nota
@@ -23,6 +24,7 @@ public:
     {
         float energy = 0.0f;
         for (int i = 0; i < frameSize(); ++i) energy += frame[i] * frame[i];
+        clarity_ = 0.0f;
         if (std::sqrt (energy / (float) frameSize()) < 0.005f) return 0.0f;   // silencio
 
         float running = 0.0f;
@@ -44,6 +46,7 @@ public:
             if (diff[(size_t) lag] >= threshold) continue;
             while (lag + 1 < maxPeriod && diff[(size_t) lag + 1] < diff[(size_t) lag]) ++lag;
 
+            clarity_ = 1.0f - diff[(size_t) lag];
             // Ajuste fino entre amostras (parabola)
             const float a = diff[(size_t) lag - 1], b = diff[(size_t) lag], c = diff[(size_t) lag + 1];
             const float den = a - 2.0f * b + c;
@@ -52,8 +55,9 @@ public:
         // Sem vale claro (voz soprosa): usa o melhor vale, se ainda for razoavel
         int best = minPeriod;
         for (int lag = minPeriod + 1; lag < maxPeriod; ++lag) if (diff[(size_t) lag] < diff[(size_t) best]) best = lag;
-        if (diff[(size_t) best] < 0.3f && best > minPeriod && best + 1 < maxPeriod)
+        if (diff[(size_t) best] < 0.18f && best > minPeriod + 1 && best + 1 < maxPeriod)   // sussurro e ruido nao passam
         {
+            clarity_ = 1.0f - diff[(size_t) best];
             const float a = diff[(size_t) best - 1], b = diff[(size_t) best], c = diff[(size_t) best + 1];
             const float den = a - 2.0f * b + c;
             return (float) best + (std::abs (den) > 1.0e-9f ? 0.5f * (a - c) / den : 0.0f);
@@ -67,5 +71,6 @@ private:
     double sampleRate = 44100.0;
     int maxPeriod = 551, minPeriod = 40;
     std::vector<float> diff;
+    float clarity_ = 0.0f;
 };
 }

@@ -76,6 +76,9 @@ public:
     void setKey (int newKey, int newScale)                { key = newKey; scale = newScale; }
     void setVoice (int v, const VoiceSettings& settings)  { shifters[(size_t) v].set = settings; }
     void setSpeed (float speed01)                         { speed = speed01; }
+    bool isVoiced() const { return voiced; }
+    float getJitter() const { return jitter; }      // oscilacao da nota: voz estavel ~0,1; voz suja ou gritada bem mais
+    float getClarity() const { return detector.lastClarity(); }
     void setTune (float newHumanize, float newTranspose)  { humanize = newHumanize; transposeSemi = newTranspose; }
     void setCorrectionFormant (float f)                   { correctionFormant = f; }   // formant da voz corrigida (modo Pitch)
     void setFlex (float zone01)                           { flex = zone01; }   // Flex-Tune: 0 a 1 (ate 50 cents)
@@ -224,6 +227,9 @@ private:
             frame[(size_t) i] = sum / (float) dec;
         }
 
+        float smooth1 = 0.0f, smooth2 = 0.0f;        // passa-baixas (~1,2 kHz): ruido e distorcao dos gritos atrapalham menos a nota
+        const float lpK = 1.0f - std::exp (-6.2831853f * 1200.0f / ((float) sampleRate / (float) dec));
+        for (int i = 0; i < n; ++i) { smooth1 += lpK * (frame[(size_t) i] - smooth1); smooth2 += lpK * (smooth1 - smooth2); frame[(size_t) i] = smooth2; }
         float p = detector.detect (frame.data()) * (float) dec;
         if (p <= 0.0f)
         {
@@ -245,6 +251,14 @@ private:
         recent = { recent[1], recent[2], midi };
         if (voiced) midi = std::max (std::min (recent[0], recent[1]), std::min (std::max (recent[0], recent[1]), recent[2]));   // mediana de 3
         lastMidi = midi;
+        {
+            ring[(size_t) (ringPos++ & 7)] = midi;
+            auto sorted = ring; std::sort (sorted.begin(), sorted.end());
+            const float med = 0.5f * (sorted[3] + sorted[4]);
+            std::array<float, 8> dev; for (int i = 0; i < 8; ++i) dev[(size_t) i] = std::abs (ring[(size_t) i] - med);
+            std::sort (dev.begin(), dev.end());
+            jitter += 0.05f * (0.5f * (dev[3] + dev[4]) - jitter);
+        }
         p = (float) sampleRate / midiToHz (midi);
         period = p;
         const bool newPhrase = ! voiced;
@@ -287,6 +301,7 @@ private:
         float deviation = (float) harmonyNote (sungNote, key, scale, 0) - midi;
         const float zone = 0.5f * flex;                 // Flex-Tune: perto da nota, corrige menos e preserva o vibrato
         if (zone > 0.0f) { const float a = std::min (1.0f, std::abs (deviation) / zone); deviation *= a * a * (3.0f - 2.0f * a); }
+        deviation = std::clamp (deviation, -2.0f, 2.0f);   // nunca corrige mais que 2 semitons: erro de deteccao nao vira nota absurda
         const float wanted = deviation * (1.0f - 0.7f * humanize) + transposeSemi;
         const float tau = 0.001f + 0.3f * (1.0f - speed) * (1.0f - speed);
         cents = -100.0f * wanted;
@@ -348,7 +363,9 @@ private:
     float cents = 0.0f, period = 256.0f, gain = 0.0f, correction = 0.0f, speed = 0.5f;
     std::uint32_t seed = 2463534242u;
     bool voiced = false, smooth = true;
-    int misses = 0;
+    int misses = 0, ringPos = 0;
+    std::array<float, 8> ring {};
+    float jitter = 0.0f;
     float lastMidi = 0.0f, jumpMidi = 0.0f;
     int jumpCount = 0;
     std::array<float, 3> recent {};
