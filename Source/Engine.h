@@ -6,9 +6,14 @@
 
 namespace digi
 {
+struct VoiceCtl { float level = 0.7f, pan = 0.0f, gender = 0.0f, detune = 0.0f, vibrato = 0.0f, timing = 0.0f; };
+
 struct Controls { int mode = 0, voices = 2, key = 0, scale = 0; float tone = 0.7f, clarity = 0.5f, dry = 0.0f, fx = 0.8f, retune = 0.0f, humanize = 0.0f, transpose = 0.0f, robot = 0.3f, formant = 0.0f, portamento = 0.0f, scoop = 0.0f;
                   int robotType = 0;                       // 0 = Talker (LPC), 1 = Bandas
                   bool stepped = false;                    // Bending: Smooth ou Stepped
+                  int harmType = 0, chordType = 0;         // Harmony: Scalic / Chromatic / Chordal; tipo do acorde
+                  float flex = 0.0f;                       // Flex-Tune
+                  std::array<VoiceCtl, 4> vc {};
                   std::array<int, 4> interval { 6, 8, 4, 0 }; };
 
 class Engine
@@ -62,7 +67,10 @@ public:
         if (formantShift != lastFormant) { lastFormant = formantShift; for (auto& v : robotVocoder) v.setFormant (formantShift); }
         harmony.setKey (effectiveKey(), c.mode == 4 ? 8 : c.scale);   // Formant nao muda a nota: escala cromatica
         midiDrives = c.mode == 1 && heldKeys() > 0;                // Digital: voz segue as teclas tocadas
-        harmony.setMode (midiDrives ? Mode::vocoder : Mode::scalic);
+        const Mode harmMode = (c.mode == 1 || c.mode == 2) ? (c.harmType == 1 ? Mode::chromatic : c.harmType == 2 ? Mode::chordal : Mode::scalic) : Mode::scalic;
+        harmony.setMode (midiDrives ? Mode::vocoder : harmMode);
+        harmony.setChord (effectiveKey(), c.chordType);
+        harmony.setFlex (c.flex);
         for (int v = 0; v < 4; ++v) harmony.setMidiNote (v, midiDrives ? keys[(size_t) v] : -1);
         const int voicesOn = c.mode == 3 ? 0 : c.mode == 4 ? 1 : c.voices - 1;    // Pitch: sem vozes; Formant: 1
         for (int v = 0; v < 4; ++v)
@@ -71,8 +79,15 @@ public:
             s.interval = c.mode == 4 ? 5 : c.interval[(size_t) v];
             s.enabled = v < voicesOn;
             s.formant = (c.mode == 4 && v == 0) ? std::pow (2.0f, c.formant * 0.5f) : 1.0f;
-            s.detune = c.mode == 4 ? 0.0f : (v % 2 == 0 ? 7.0f : -7.0f);
-            s.timingMs = c.mode == 4 ? 0.0f : 8.0f + 4.0f * (float) v;
+            static const int chromatic[11] = { -12, -9, -7, -5, -4, 0, 4, 5, 7, 9, 12 };      // intervalos fixos
+            static const int chordSteps[11] = { -3, -3, -2, -2, -1, 0, 1, 1, 2, 2, 3 };       // notas do acorde acima/abaixo
+            s.semitones = chromatic[std::clamp (c.interval[(size_t) v], 0, 10)];
+            s.chordStep = chordSteps[std::clamp (c.interval[(size_t) v], 0, 10)];
+            const auto& vc = c.vc[(size_t) v];
+            s.detune = c.mode == 4 ? 0.0f : vc.detune;
+            s.timingMs = c.mode == 4 ? 0.0f : vc.timing;
+            s.vibDepth = c.mode == 4 ? 0.0f : vc.vibrato;
+            if (c.mode != 4) s.formant = std::pow (2.0f, vc.gender * 0.33f);                   // Gender por voz
             s.attackMs = 10.0f; s.releaseMs = 80.0f;
             s.scoopAmount = c.mode == 4 ? 0.0f : c.scoop * 2.0f; s.scoopRate = 5.0f; s.scoopChance = 60.0f;
             harmony.setVoice (v, s);
@@ -108,7 +123,6 @@ public:
         left = right = voice * cur.dry;
         if (ctl.mode >= 1)
         {
-            const float pan[] = { 0.3f, 0.7f, 0.4f, 0.6f };
             const float tuned = f.corrected * f.gain + voice * (1.0f - f.gain);      // sua voz ja corrigida
             float lead = 0.0f;
             if      (ctl.mode == 1) lead = (midiDrives ? 0.0f : 0.85f * tuned) + 0.9f * cur.robot * digitalLayer (voice);   // DIGITAL
@@ -119,8 +133,10 @@ public:
             left += lead; right += lead;
             for (int v = 0; v < 4; ++v)
             {
-                const float h = f.voice[(size_t) v] * (ctl.mode == 4 ? 1.0f : 0.7f) * cur.fx;
-                const float p = ctl.mode == 4 ? 0.5f : pan[v];
+                lvl[(size_t) v] += 0.002f * (ctl.vc[(size_t) v].level - lvl[(size_t) v]);        // nivel e pan por voz, suavizados
+                pnn[(size_t) v] += 0.002f * (0.5f + 0.5f * ctl.vc[(size_t) v].pan - pnn[(size_t) v]);
+                const float h = f.voice[(size_t) v] * (ctl.mode == 4 ? 1.0f : lvl[(size_t) v]) * cur.fx;
+                const float p = ctl.mode == 4 ? 0.5f : pnn[(size_t) v];
                 left += h * (1.0f - p); right += h * p;
             }
             left = 0.95f * std::tanh (left); right = 0.95f * std::tanh (right);
@@ -309,6 +325,7 @@ private:
     LpcVocoder lpc;
     float gateAmp = 0, gateEnv = 0, hpPrev = 0, hpIn = 0, lastFormant = -1.0f;
     bool gateOpen = false, midiDrives = false;
+    std::array<float, 4> lvl { 0.7f, 0.7f, 0.7f, 0.7f }, pnn { 0.5f, 0.5f, 0.5f, 0.5f };
     Vocoder digitalVocoder;
     float lpL = 0, lpR = 0, dlp = 0;
     int digitalBase = -2;

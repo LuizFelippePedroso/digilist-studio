@@ -33,6 +33,20 @@ static APVTS::ParameterLayout createLayout()
     knob ("scoop", "Scoop", 0.0f);
     choice ("rtype", "Motor do Robo", { "Talker (LPC)", "Bandas" }, 0);
     choice ("bend", "Bending", { "Smooth", "Stepped" }, 0);
+    knob ("flex", "Flex-Tune", 0.0f);
+    choice ("htype", "Tipo de harmonia", { "Scalic", "Chromatic", "Chordal" }, 0);
+    choice ("ctype", "Acorde", { "Maior", "Maior 7", "Menor", "Menor 7", "Dominante 7", "Menor 7b5", "Diminuto 7", "Aumentado 7", "Sus", "Sus 7" }, 0);
+    {   // controles de cada voz de harmonia
+        const float level[] = { 70, 70, 70, 70 }, pan[] = { -40, 40, -20, 20 }, det[] = { 7, -7, 7, -7 }, tim[] = { 8, 12, 16, 20 };
+        for (int v = 0; v < 4; ++v)
+        {
+            const juce::String p = "v" + juce::String (v + 1);
+            auto add = [&] (const char* id, const char* name, float lo, float hi, float start)
+            { l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { p + id, 2 }, p + " " + name, juce::NormalisableRange<float> (lo, hi, 1.0f), start)); };
+            add ("level", "Nivel", 0, 100, level[v]);  add ("pan", "Pan", -100, 100, pan[v]);  add ("gender", "Gender", -100, 100, 0);
+            add ("detune", "Detune", -50, 50, det[v]); add ("vib", "Vibrato", 0, 100, 0);       add ("timing", "Timing", 0, 80, tim[v]);
+        }
+    }
     knob ("in", "Input Level", 50.0f);
     knob ("out", "Output Level", 50.0f);
     choice ("power", "Power", { "Off", "On" }, 1);
@@ -52,8 +66,11 @@ public:
           params (*this, nullptr, "params", createLayout())
     {
         const char* ids[] = { "mode", "voices", "key", "scale", "tone", "clarity", "dry", "fx", "retune", "humanize",
-                              "transpose", "robot", "formant", "in", "out", "power", "i1", "i2", "i3", "i4", "porta", "scoop", "rtype", "bend" };
+                              "transpose", "robot", "formant", "in", "out", "power", "i1", "i2", "i3", "i4", "porta", "scoop", "rtype", "bend", "flex", "htype", "ctype" };
         for (int i = 0; i < kCount; ++i) raw[i] = params.getRawParameterValue (ids[i]);   // buscados uma vez so
+        const char* names[] = { "level", "pan", "gender", "detune", "vib", "timing" };
+        for (int v = 0; v < 4; ++v)
+            for (int k = 0; k < 6; ++k) voiceRaw[v][k] = params.getRawParameterValue ("v" + juce::String (v + 1) + names[k]);
     }
 
     bool isBusesLayoutSupported (const BusesLayout& b) const override
@@ -95,6 +112,13 @@ public:
         for (int i = 0; i < 4; ++i) c.interval[(size_t) i] = (int) value (kInt1 + i);
         c.portamento = value (kPorta);  c.scoop = value (kScoop);
         c.robotType = (int) value (kRType);  c.stepped = value (kBend) > 0.5f;
+        c.flex = value (kFlex) * 0.01f;  c.harmType = (int) value (kHType);  c.chordType = (int) value (kCType);
+        for (int v = 0; v < 4; ++v)
+        {
+            auto& vc = c.vc[(size_t) v];
+            vc.level = voiceRaw[v][0]->load() * 0.01f;  vc.pan = voiceRaw[v][1]->load() * 0.01f;  vc.gender = voiceRaw[v][2]->load() * 0.01f;
+            vc.detune = voiceRaw[v][3]->load();         vc.vibrato = voiceRaw[v][4]->load() * 0.5f;  vc.timing = voiceRaw[v][5]->load();
+        }
         engine.set (c);
 
         inGain.setTargetValue (value (kIn) * 0.02f);
@@ -163,11 +187,12 @@ public:
 
 private:
     enum { kMode, kVoices, kKey, kScale, kTone, kClarity, kDry, kFx, kRetune, kHumanize, kTranspose,
-           kRobot, kFormant, kIn, kOut, kPower, kInt1, kInt2, kInt3, kInt4, kPorta, kScoop, kRType, kBend, kCount };
+           kRobot, kFormant, kIn, kOut, kPower, kInt1, kInt2, kInt3, kInt4, kPorta, kScoop, kRType, kBend, kFlex, kHType, kCType, kCount };
     float value (int id) const { return raw[id]->load(); }
 
     digi::Engine engine;
     std::atomic<float>* raw[kCount] {};
+    std::atomic<float>* voiceRaw[4][6] {};
     std::vector<float> delayLine[2];
     size_t delayPos = 0;
     float bypassMix = 0.0f;

@@ -76,6 +76,7 @@ public:
     void setVoice (int v, const VoiceSettings& settings)  { shifters[(size_t) v].set = settings; }
     void setSpeed (float speed01)                         { speed = speed01; }
     void setTune (float newHumanize, float newTranspose)  { humanize = newHumanize; transposeSemi = newTranspose; }
+    void setFlex (float zone01)                           { flex = zone01; }   // Flex-Tune: 0 a 1 (ate 50 cents)
     void setSmooth (bool shouldFollow)                    { smooth = shouldFollow; }   // Bending
     void setMode (Mode newMode)                           { mode = newMode; }
     void setChord (int root, int type)                    { chordRoot = root; chordType = type; }
@@ -276,7 +277,10 @@ private:
         }
 
         // Correcao: leva a sua voz ate a nota da escala, na velocidade escolhida
-        const float wanted = ((float) harmonyNote (sungNote, key, scale, 0) - midi) * (1.0f - 0.7f * humanize) + transposeSemi;
+        float deviation = (float) harmonyNote (sungNote, key, scale, 0) - midi;
+        const float zone = 0.5f * flex;                 // Flex-Tune: perto da nota, corrige menos e preserva o vibrato
+        if (zone > 0.0f) { const float a = std::min (1.0f, std::abs (deviation) / zone); deviation *= a * a * (3.0f - 2.0f * a); }
+        const float wanted = deviation * (1.0f - 0.7f * humanize) + transposeSemi;
         const float tau = 0.001f + 0.3f * (1.0f - speed) * (1.0f - speed);
         cents = -100.0f * wanted;
         correction += (1.0f - std::exp (-(float) hop / ((float) sampleRate * tau))) * (wanted - correction);
@@ -332,7 +336,7 @@ private:
     long long time = 0, lastMark = 0, holdMark = 0;
     int maxPeriod = 551, latency = 1240, hop = 256, counter = 0, markIndex = 0;
     int key = 0, scale = 0, sungNote = -1;
-    float humanize = 0.0f, transposeSemi = 0.0f;
+    float humanize = 0.0f, transposeSemi = 0.0f, flex = 0.0f;
     float cents = 0.0f, period = 256.0f, gain = 0.0f, correction = 0.0f, speed = 0.5f;
     std::uint32_t seed = 2463534242u;
     bool voiced = false, smooth = true;
