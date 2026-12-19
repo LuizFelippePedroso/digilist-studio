@@ -30,15 +30,15 @@ public:
     explicit DigiListEditor (DigiListProcessor& p) : AudioProcessorEditor (p), processor (p)
     {
         setLookAndFeel (&look);
-        const char* lists[] = { "mode", "voices", "key", "scale", "i1", "i2", "i3", "i4" };
-        for (int i = 0; i < 8; ++i)
+        const char* lists[] = { "mode", "voices", "key", "scale", "i1", "i2", "i3", "i4", "rtype", "bend" };
+        for (int i = 0; i < 10; ++i)
         {
             boxes[i].addItemList (p.params.getParameter (lists[i])->getAllValueStrings(), 1);
             addAndMakeVisible (boxes[i]);
             boxLinks[i] = std::make_unique<APVTS::ComboBoxAttachment> (p.params, lists[i], boxes[i]);
         }
-        const char* knobs[] = { "tone", "clarity", "dry", "fx", "in", "out", "retune", "humanize", "transpose", "robot", "formant" };
-        for (int i = 0; i < 11; ++i)
+        const char* knobs[] = { "tone", "clarity", "dry", "fx", "in", "out", "retune", "humanize", "transpose", "robot", "formant", "porta", "scoop" };
+        for (int i = 0; i < 13; ++i)
         {
             sliders[i].setSliderStyle (juce::Slider::RotaryVerticalDrag);
             sliders[i].setTextBoxStyle (juce::Slider::TextBoxBelow, false, 46, 18);
@@ -94,14 +94,19 @@ public:
         text (g, "IN", 414, 208, 26, 16, 11, juce::Colours::silver);
         text (g, "OUT", 444, 208, 30, 16, 11, juce::Colours::silver);
 
-        const char* labels[] = { "BRILHO", "CLAREZA", "VOZ LIMPA", "EFEITO", "INPUT", "OUTPUT", "RETUNE SPEED", "HUMANIZE", "TRANSPOSE", "ROBO", "FORMANT" };
-        for (int i = 0; i < 11; ++i) text (g, labels[i], sliders[i].getX(), sliders[i].getY() - 20, sliders[i].getWidth(), 18, 12, juce::Colours::white);
+        const char* labels[] = { "BRILHO", "CLAREZA", "VOZ LIMPA", "EFEITO", "INPUT", "OUTPUT", "RETUNE SPEED", "HUMANIZE", "TRANSPOSE", "ROBO", "FORMANT", "PORTAMENTO", "SCOOP" };
+        for (int i = 0; i < 13; ++i) text (g, labels[i], sliders[i].getX(), sliders[i].getY() - 20, sliders[i].getWidth(), 18, 12, juce::Colours::white);
         for (int i = 0; i < 4; ++i)                    // intervalos de cada voz de harmonia
         {
             g.setColour (juce::Colour (0xff141518));
             g.fillRoundedRectangle ((float) boxes[4 + i].getX() - 8, 436, (float) boxes[4 + i].getWidth() + 16, 60, 6);
             text (g, "INTERVALO VOZ " + juce::String (i + 1), boxes[4 + i].getX(), 442, boxes[4 + i].getWidth(), 18, 12, juce::Colours::silver);
         }
+        text (g, "MOTOR DO ROBO", 660, 14, 110, 16, 10, juce::Colours::silver);
+        text (g, "BENDING", 780, 14, 90, 16, 10, juce::Colours::silver);
+        g.setColour (processor.note >= 0 ? juce::Colour (0xff66ff66) : juce::Colour (0xff1c3a1c));    // LED Lock: nota reconhecida
+        g.fillEllipse (152.0f, 223.0f, 7.0f, 7.0f);
+        text (g, "LOCK", 162, 219, 40, 14, 10, juce::Colours::silver);
         const char* sections[] = { "MODO", "VOZES", "TOM", "ESCALA" };
         for (int i = 0; i < 4; ++i)
         {
@@ -124,6 +129,10 @@ public:
         sliders[5].setBounds (792, 198, 70, 84);
         for (int i = 6; i < 10; ++i) sliders[i].setBounds (496 + (i - 6) * 70, 236, 68, 92);
         sliders[10].setBounds (296, 236, 68, 92);
+        sliders[11].setBounds (140, 236, 68, 92);
+        sliders[12].setBounds (218, 236, 68, 92);
+        boxes[8].setBounds (660, 32, 110, 26);
+        boxes[9].setBounds (780, 32, 90, 26);
     }
 
 private:
@@ -152,10 +161,10 @@ private:
 
     RackLook look;
     DigiListProcessor& processor;
-    juce::ComboBox boxes[8];
-    juce::Slider sliders[11];
+    juce::ComboBox boxes[10];
+    juce::Slider sliders[13];
     juce::TextButton power;
-    std::unique_ptr<APVTS::ComboBoxAttachment> boxLinks[8];
-    std::unique_ptr<APVTS::SliderAttachment> sliderLinks[11];
+    std::unique_ptr<APVTS::ComboBoxAttachment> boxLinks[10];
+    std::unique_ptr<APVTS::SliderAttachment> sliderLinks[13];
     std::unique_ptr<APVTS::ButtonAttachment> powerLink;
 };

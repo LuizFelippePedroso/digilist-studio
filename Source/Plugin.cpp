@@ -27,8 +27,12 @@ static APVTS::ParameterLayout createLayout()
     knob ("retune", "Retune Speed", 0.0f);
     knob ("humanize", "Humanize", 0.0f);
     knob ("transpose", "Transpose", 0.0f, -12.0f, 12.0f);
-    knob ("robot", "Robo", 30.0f);
+    knob ("robot", "Robo", 20.0f);
     knob ("formant", "Formant", 0.0f, -100.0f, 100.0f);
+    knob ("porta", "Portamento", 0.0f, 0.0f, 10.0f);
+    knob ("scoop", "Scoop", 0.0f);
+    choice ("rtype", "Motor do Robo", { "Talker (LPC)", "Bandas" }, 0);
+    choice ("bend", "Bending", { "Smooth", "Stepped" }, 0);
     knob ("in", "Input Level", 50.0f);
     knob ("out", "Output Level", 50.0f);
     choice ("power", "Power", { "Off", "On" }, 1);
@@ -48,7 +52,7 @@ public:
           params (*this, nullptr, "params", createLayout())
     {
         const char* ids[] = { "mode", "voices", "key", "scale", "tone", "clarity", "dry", "fx", "retune", "humanize",
-                              "transpose", "robot", "formant", "in", "out", "power", "i1", "i2", "i3", "i4" };
+                              "transpose", "robot", "formant", "in", "out", "power", "i1", "i2", "i3", "i4", "porta", "scoop", "rtype", "bend" };
         for (int i = 0; i < kCount; ++i) raw[i] = params.getRawParameterValue (ids[i]);   // buscados uma vez so
     }
 
@@ -74,6 +78,12 @@ public:
     void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
     {
         juce::ScopedNoDenormals noDenormals;
+        for (const auto meta : midi)                     // MIDI primeiro: as teclas valem ja neste bloco
+        {
+            const auto m = meta.getMessage();
+            if (m.isNoteOnOrOff()) engine.midi (m.getNoteNumber(), m.isNoteOn());
+            else if (m.isAllNotesOff() || m.isAllSoundOff()) engine.midiClear();
+        }
         digi::Controls c;
         c.mode = (int) value (kMode);   c.voices = (int) value (kVoices) + 1;
         c.key = (int) value (kKey);     c.scale = (int) value (kScale);
@@ -83,14 +93,9 @@ public:
         c.transpose = value (kTranspose);   c.robot = value (kRobot) * 0.01f;
         c.formant = value (kFormant) * 0.01f;
         for (int i = 0; i < 4; ++i) c.interval[(size_t) i] = (int) value (kInt1 + i);
+        c.portamento = value (kPorta);  c.scoop = value (kScoop);
+        c.robotType = (int) value (kRType);  c.stepped = value (kBend) > 0.5f;
         engine.set (c);
-
-        for (const auto meta : midi)
-        {
-            const auto m = meta.getMessage();
-            if (m.isNoteOnOrOff()) engine.midi (m.getNoteNumber(), m.isNoteOn());
-            else if (m.isAllNotesOff() || m.isAllSoundOff()) engine.midiClear();
-        }
 
         inGain.setTargetValue (value (kIn) * 0.02f);
         outGain.setTargetValue (value (kOut) * 0.02f);
@@ -158,7 +163,7 @@ public:
 
 private:
     enum { kMode, kVoices, kKey, kScale, kTone, kClarity, kDry, kFx, kRetune, kHumanize, kTranspose,
-           kRobot, kFormant, kIn, kOut, kPower, kInt1, kInt2, kInt3, kInt4, kCount };
+           kRobot, kFormant, kIn, kOut, kPower, kInt1, kInt2, kInt3, kInt4, kPorta, kScoop, kRType, kBend, kCount };
     float value (int id) const { return raw[id]->load(); }
 
     digi::Engine engine;
