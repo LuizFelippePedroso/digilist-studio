@@ -56,6 +56,42 @@ static APVTS::ParameterLayout createLayout()
     return l;
 }
 
+// Presets de fabrica. Nao mexem em Tom, Escala, Power, Input e Output: esses sao seus.
+struct PresetValue { const char* id; float value; };
+struct Preset { const char* name; std::vector<PresetValue> values; };
+
+static const std::vector<PresetValue>& baseValues()
+{
+    static const std::vector<PresetValue> v {
+        { "mode", 0 }, { "voices", 0 }, { "tone", 80 }, { "clarity", 50 }, { "dry", 0 }, { "fx", 80 }, { "retune", 0 }, { "humanize", 0 },
+        { "transpose", 0 }, { "robot", 20 }, { "formant", 0 }, { "porta", 0 }, { "scoop", 0 }, { "rtype", 0 }, { "bend", 0 }, { "flex", 0 },
+        { "htype", 0 }, { "ctype", 0 }, { "i1", 6 }, { "i2", 8 }, { "i3", 4 }, { "i4", 0 },
+        { "v1level", 70 }, { "v1pan", -40 }, { "v1gender", 0 }, { "v1detune", 7 },  { "v1vib", 0 }, { "v1timing", 8 },
+        { "v2level", 70 }, { "v2pan", 40 },  { "v2gender", 0 }, { "v2detune", -7 }, { "v2vib", 0 }, { "v2timing", 12 },
+        { "v3level", 70 }, { "v3pan", -20 }, { "v3gender", 0 }, { "v3detune", 7 },  { "v3vib", 0 }, { "v3timing", 16 },
+        { "v4level", 70 }, { "v4pan", 20 },  { "v4gender", 0 }, { "v4detune", -7 }, { "v4vib", 0 }, { "v4timing", 20 } };
+    return v;
+}
+
+static const std::vector<Preset>& factoryPresets()
+{
+    static const std::vector<Preset> p {
+        { "Init (padrao)", {} },
+        // Harmonizador travado na escala, vozes abertas no estereo. Toque teclas MIDI para a voz seguir as notas.
+        { "Digital Love (estilo Vocalist)", { { "mode", 1 }, { "voices", 2 }, { "retune", 0 }, { "robot", 12 }, { "bend", 1 }, { "fx", 100 }, { "tone", 70 },
+            { "i1", 6 }, { "i2", 8 }, { "v1level", 55 }, { "v1pan", -60 }, { "v1detune", 9 }, { "v1timing", 12 },
+            { "v2level", 50 }, { "v2pan", 60 }, { "v2detune", -9 }, { "v2timing", 18 } } },
+        // Vocoder LPC (estilo Talker), consoantes limpas
+        { "Harder Better (estilo Talker)", { { "mode", 0 }, { "rtype", 0 }, { "voices", 0 }, { "fx", 100 }, { "tone", 85 }, { "clarity", 60 } } },
+        // Voz com Auto-Tune audivel e dobras suaves
+        { "Fireflies (Auto-Tune suave)", { { "mode", 1 }, { "voices", 2 }, { "robot", 0 }, { "retune", 30 }, { "fx", 100 }, { "tone", 80 }, { "dry", 10 },
+            { "i1", 5 }, { "i2", 5 }, { "v1level", 45 }, { "v1pan", -50 }, { "v1detune", 8 }, { "v1timing", 14 },
+            { "v2level", 45 }, { "v2pan", 50 }, { "v2detune", -8 }, { "v2timing", 22 } } },
+        // Harmonizador usado como correcao dura, com formant deslocado
+        { "Blue (estilo Eiffel 65)", { { "mode", 3 }, { "retune", 0 }, { "formant", 35 }, { "fx", 100 } } } };
+    return p;
+}
+
 class DigiListProcessor : public juce::AudioProcessor
 {
 public:
@@ -89,6 +125,7 @@ public:
         inGain.setCurrentAndTargetValue (value (kIn) * 0.02f);
         outGain.setCurrentAndTargetValue (value (kOut) * 0.02f);
         bypassMix = value (kPower) > 0.5f ? 0.0f : 1.0f;
+        appliedMode = (int) value (kMode); modeGain = 1.0f; modeStep = (float) (1.0 / (0.01 * sampleRate));
     }
     void releaseResources() override {}
 
@@ -102,7 +139,10 @@ public:
             else if (m.isAllNotesOff() || m.isAllSoundOff()) engine.midiClear();
         }
         digi::Controls c;
-        c.mode = (int) value (kMode);   c.voices = (int) value (kVoices) + 1;
+        const int requestedMode = (int) value (kMode);                 // troca de modo com fade curto (sem estalo)
+        if (requestedMode != appliedMode && modeGain <= 0.001f) appliedMode = requestedMode;
+        const float modeTarget = requestedMode == appliedMode ? 1.0f : 0.0f;
+        c.mode = appliedMode;   c.voices = (int) value (kVoices) + 1;
         c.key = (int) value (kKey);     c.scale = (int) value (kScale);
         c.tone = value (kTone) * 0.01f; c.clarity = value (kClarity) * 0.01f;
         c.dry = value (kDry) * 0.01f;   c.fx = value (kFx) * 0.01f;
@@ -147,7 +187,9 @@ public:
             const float gain = outGain.getNextValue();
             float left = 0.0f, right = 0.0f;
             if (bypassMix < 1.0f) engine.process (fed, left, right);   // bypass total nao gasta processador
-            const float proc[2] = { left * gain, channels > 1 ? right * gain : 0.5f * (left + right) * gain };
+            modeGain += (modeTarget > modeGain ? 1.0f : -1.0f) * std::min (std::abs (modeTarget - modeGain), modeStep);
+            const float g2 = gain * modeGain;
+            const float proc[2] = { left * g2, channels > 1 ? right * g2 : 0.5f * (left + right) * g2 };
 
             for (int ch = 0; ch < channels; ++ch)
                 buffer.setSample (ch, i, delayed[ch] * bypassMix + proc[ch] * (1.0f - bypassMix));
@@ -165,10 +207,19 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override { return 0.2; }
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return {}; }
+    int getNumPrograms() override { return (int) factoryPresets().size(); }
+    int getCurrentProgram() override { return currentProgram; }
+    void setCurrentProgram (int index) override
+    {
+        if (index < 0 || index >= getNumPrograms()) return;
+        currentProgram = index;
+        auto apply = [this] (const PresetValue& v)
+        { if (auto* p = params.getParameter (v.id)) p->setValueNotifyingHost (p->convertTo0to1 (v.value)); };
+        for (const auto& v : baseValues()) apply (v);                       // zera o que sobrou do preset anterior
+        for (const auto& v : factoryPresets()[(size_t) index].values) apply (v);
+    }
+    const juce::String getProgramName (int index) override
+    { return index >= 0 && index < getNumPrograms() ? juce::String (factoryPresets()[(size_t) index].name) : juce::String(); }
     void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock& data) override
@@ -195,7 +246,8 @@ private:
     std::atomic<float>* voiceRaw[4][6] {};
     std::vector<float> delayLine[2];
     size_t delayPos = 0;
-    float bypassMix = 0.0f;
+    float bypassMix = 0.0f, modeGain = 1.0f, modeStep = 0.002f;
+    int appliedMode = 0, currentProgram = 0;
     juce::SmoothedValue<float> inGain { 1.0f }, outGain { 1.0f };
 };
 

@@ -71,6 +71,7 @@ public:
         harmony.setMode (midiDrives ? Mode::vocoder : harmMode);
         harmony.setChord (effectiveKey(), c.chordType);
         harmony.setFlex (c.flex);
+        harmony.setCorrectionFormant (c.mode == 3 ? std::pow (2.0f, c.formant * 0.5f) : 1.0f);
         for (int v = 0; v < 4; ++v) harmony.setMidiNote (v, midiDrives ? keys[(size_t) v] : -1);
         const int voicesOn = c.mode == 3 ? 0 : c.mode == 4 ? 1 : c.voices - 1;    // Pitch: sem vozes; Formant: 1
         for (int v = 0; v < 4; ++v)

@@ -65,6 +65,10 @@ public:
             s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 46, 18);
             addAndMakeVisible (s);
         }
+        for (int i = 0; i < processor.getNumPrograms(); ++i) presetBox.addItem (processor.getProgramName (i), i + 1);
+        presetBox.setSelectedId (processor.getCurrentProgram() + 1, juce::dontSendNotification);
+        presetBox.onChange = [this] { processor.setCurrentProgram (presetBox.getSelectedId() - 1); };
+        addAndMakeVisible (presetBox);
         selectVoice (0);
         setSize (920, 690);
         startTimerHz (20);
@@ -90,7 +94,7 @@ public:
         g.fillRect (48, 342, 824, 3);
 
         text (g, "DigiList Studio", 50, 24, 280, 34, 30, juce::Colours::white, juce::Font::bold | juce::Font::italic);
-        text (g, "VOCAL HARMONY PROCESSOR", 340, 30, 300, 24, 14, juce::Colours::silver);
+        text (g, "PRESET", 350, 12, 290, 16, 10, juce::Colours::silver);
 
         g.setColour (juce::Colour (0xff08090a));
         g.fillRoundedRectangle (140, 90, 340, 142, 6);
@@ -153,6 +157,7 @@ public:
         sliders[10].setBounds (296, 236, 68, 92);
         sliders[11].setBounds (140, 236, 68, 92);
         sliders[12].setBounds (218, 236, 68, 92);
+        presetBox.setBounds (350, 32, 290, 26);
         boxes[8].setBounds (660, 32, 110, 26);
         boxes[9].setBounds (780, 32, 90, 26);
         for (int i = 0; i < 4; ++i) voiceBtn[i].setBounds (60 + i * 84, 526, 76, 26);
@@ -198,6 +203,7 @@ private:
         for (int i = 0; i < 4; ++i) voiceBtn[i].setToggleState (i == v, juce::dontSendNotification);
     }
 
+    juce::ComboBox presetBox;
     juce::TextButton voiceBtn[4];
     std::unique_ptr<APVTS::SliderAttachment> voiceLinks[6];
     int selectedVoice = 0;

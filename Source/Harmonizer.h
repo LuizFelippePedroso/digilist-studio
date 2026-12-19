@@ -43,7 +43,8 @@ public:
         maxPeriod = (int) (sampleRate / 80.0);          // nota mais grave: 80 Hz
         latency = maxPeriod * 9 / 4;
         hop = std::max (64, (int) (sampleRate / 130.0));
-        detector.prepare (sampleRate, maxPeriod);
+        dec = std::max (1, (int) std::lround (sampleRate / 22050.0));      // detecta a nota em ~22 kHz: bem mais leve em 96/192 kHz
+        detector.prepare (sampleRate / dec, std::max (8, maxPeriod / dec));
         input.assign (size, 0.0f);
         for (auto& s : shifters) { s.output.assign (size, 0.0f); s.line.assign (size, 0.0f); }
         frame.assign ((size_t) detector.frameSize(), 0.0f);
@@ -76,6 +77,7 @@ public:
     void setVoice (int v, const VoiceSettings& settings)  { shifters[(size_t) v].set = settings; }
     void setSpeed (float speed01)                         { speed = speed01; }
     void setTune (float newHumanize, float newTranspose)  { humanize = newHumanize; transposeSemi = newTranspose; }
+    void setCorrectionFormant (float f)                   { correctionFormant = f; }   // formant da voz corrigida (modo Pitch)
     void setFlex (float zone01)                           { flex = zone01; }   // Flex-Tune: 0 a 1 (ate 50 cents)
     void setSmooth (bool shouldFollow)                    { smooth = shouldFollow; }   // Bending
     void setMode (Mode newMode)                           { mode = newMode; }
@@ -214,10 +216,15 @@ private:
     void analyse()
     {
         const int n = detector.frameSize();
-        if (time < n) return;
-        for (int i = 0; i < n; ++i) frame[(size_t) i] = input[index (time - n + 1 + i)];
+        if (time < (long long) n * dec) return;
+        for (int i = 0; i < n; ++i)                      // media de 'dec' amostras = reducao com filtro simples
+        {
+            float sum = 0.0f;
+            for (int j = 0; j < dec; ++j) sum += input[index (time - (long long) n * dec + 1 + (long long) i * dec + j)];
+            frame[(size_t) i] = sum / (float) dec;
+        }
 
-        float p = detector.detect (frame.data());
+        float p = detector.detect (frame.data()) * (float) dec;
         if (p <= 0.0f)
         {
             if (++misses < 4) return;                   // falha curta (consoante, ruido): segura a nota por ~20 ms
@@ -313,7 +320,7 @@ private:
         const bool isVoice = &s != &shifters[kVoices];
         if (isVoice && ! voiced) source = holdMark;   // o release repete o fim da nota
 
-        const float formant = isVoice ? s.set.formant : 1.0f;
+        const float formant = isVoice ? s.set.formant : correctionFormant;
         const int half = std::max (8, (int) std::lround (period / formant));
         const float norm = 1.0f / std::max (1.0f, shift / formant);
         for (int i = -half; i <= half; ++i)
@@ -336,7 +343,8 @@ private:
     long long time = 0, lastMark = 0, holdMark = 0;
     int maxPeriod = 551, latency = 1240, hop = 256, counter = 0, markIndex = 0;
     int key = 0, scale = 0, sungNote = -1;
-    float humanize = 0.0f, transposeSemi = 0.0f, flex = 0.0f;
+    int dec = 1;
+    float correctionFormant = 1.0f, humanize = 0.0f, transposeSemi = 0.0f, flex = 0.0f;
     float cents = 0.0f, period = 256.0f, gain = 0.0f, correction = 0.0f, speed = 0.5f;
     std::uint32_t seed = 2463534242u;
     bool voiced = false, smooth = true;
