@@ -1,0 +1,212 @@
+// Painel de rack: metal escovado, visor verde, medidores e botoes que funcionam
+#pragma once
+
+struct RackLook : juce::LookAndFeel_V4
+{
+    void drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
+                           float start, float end, juce::Slider&) override
+    {
+        const auto c = juce::Rectangle<int> (x, y, w, h).toFloat().getCentre();
+        const float r = (float) juce::jmin (w, h) * 0.38f;
+        g.setColour (juce::Colour (0xff9a9da3));
+        for (int i = 0; i <= 10; ++i)
+        {
+            const float a = start + (end - start) * (float) i / 10.0f;
+            g.drawLine ({ c.getPointOnCircumference (r + 3, a), c.getPointOnCircumference (r + 7, a) }, 1.0f);
+        }
+        g.setColour (juce::Colours::black.withAlpha (0.5f));
+        g.fillEllipse (c.x - r, c.y - r + 4, 2 * r, 2 * r);
+        g.setGradientFill ({ juce::Colour (0xff5a5d63), c.x - r, c.y - r, juce::Colour (0xff101113), c.x + r, c.y + r, false });
+        g.fillEllipse (c.x - r, c.y - r, 2 * r, 2 * r);
+        const float a = start + (end - start) * pos;
+        g.setColour (juce::Colours::white);
+        g.drawLine ({ c.getPointOnCircumference (r * 0.45f, a), c.getPointOnCircumference (r * 0.92f, a) }, 2.5f);
+    }
+};
+
+class DigiListEditor : public juce::AudioProcessorEditor, private juce::Timer
+{
+public:
+    explicit DigiListEditor (DigiListProcessor& p) : AudioProcessorEditor (p), processor (p)
+    {
+        setLookAndFeel (&look);
+        const char* lists[] = { "mode", "voices", "key", "scale", "i1", "i2", "i3", "i4", "rtype", "bend", "htype", "ctype" };
+        for (int i = 0; i < 12; ++i)
+        {
+            boxes[i].addItemList (p.params.getParameter (lists[i])->getAllValueStrings(), 1);
+            addAndMakeVisible (boxes[i]);
+            boxLinks[i] = std::make_unique<APVTS::ComboBoxAttachment> (p.params, lists[i], boxes[i]);
+        }
+        const char* knobs[] = { "tone", "clarity", "dry", "fx", "in", "out", "retune", "humanize", "transpose", "robot", "formant", "porta", "scoop", "flex" };
+        for (int i = 0; i < 14; ++i)
+        {
+            sliders[i].setSliderStyle (juce::Slider::RotaryVerticalDrag);
+            sliders[i].setTextBoxStyle (juce::Slider::TextBoxBelow, false, 46, 18);
+            addAndMakeVisible (sliders[i]);
+            sliderLinks[i] = std::make_unique<APVTS::SliderAttachment> (p.params, knobs[i], sliders[i]);
+        }
+        power.setButtonText ("POWER");
+        power.setClickingTogglesState (true);
+        power.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffb71c1c));
+        addAndMakeVisible (power);
+        powerLink = std::make_unique<APVTS::ButtonAttachment> (p.params, "power", power);
+
+        for (int i = 0; i < 4; ++i)                      // editor de voz: escolhe a voz e edita seus 6 botoes
+        {
+            voiceBtn[i].setButtonText ("VOZ " + juce::String (i + 1));
+            voiceBtn[i].setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffc77700));
+            voiceBtn[i].onClick = [this, i] { selectVoice (i); };
+            addAndMakeVisible (voiceBtn[i]);
+        }
+        for (int k = 0; k < 6; ++k)
+        {
+            auto& s = sliders[14 + k];
+            s.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+            s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 46, 18);
+            addAndMakeVisible (s);
+        }
+        selectVoice (0);
+        setSize (920, 690);
+        startTimerHz (20);
+    }
+    ~DigiListEditor() override { setLookAndFeel (nullptr); }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (0xff0b0c0e));
+        g.setGradientFill ({ juce::Colour (0xff3a3d42), 0, 0, juce::Colour (0xff222427), 0, 400, false });
+        g.fillRect (32, 8, 856, 674);
+        g.setColour (juce::Colours::white.withAlpha (0.025f));          // metal escovado
+        for (int y = 10; y < 392; y += 3) g.drawHorizontalLine (y, 32.0f, 888.0f);
+        for (int x : { 4, 890 })
+        {
+            g.setColour (juce::Colour (0xff1b1c1f));
+            g.fillRect (x, 8, 26, 674);
+            g.setColour (juce::Colours::black);
+            for (int y : { 28, 160, 320, 450, 620 }) g.fillRoundedRectangle ((float) x + 5, (float) y, 16, 11, 5);
+        }
+        g.setColour (juce::Colour (0xff00a6b8));
+        g.fillRect (48, 70, 824, 3);
+        g.fillRect (48, 342, 824, 3);
+
+        text (g, "DigiList Studio", 50, 24, 280, 34, 30, juce::Colours::white, juce::Font::bold | juce::Font::italic);
+        text (g, "VOCAL HARMONY PROCESSOR", 340, 30, 300, 24, 14, juce::Colours::silver);
+
+        g.setColour (juce::Colour (0xff08090a));
+        g.fillRoundedRectangle (140, 90, 340, 142, 6);
+        g.setColour (juce::Colour (processor.params.getRawParameterValue ("power")->load() > 0.5f ? 0xffa8c94a : 0xff3b4522));
+        g.fillRect (152, 102, 250, 118);
+        const int n = processor.note;
+        const juce::String lines[] = { boxes[0].getText().toUpperCase() + " / " + boxes[1].getText(),
+                                       "KEY: " + boxes[2].getText() + " " + boxes[3].getText(),
+                                       "NOTE: " + (n < 0 ? juce::String ("--") : juce::MidiMessage::getMidiNoteName (n, true, true, 4)) };
+        g.setColour (juce::Colour (0xff17240a));
+        g.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 19.0f, juce::Font::bold)));
+        for (int i = 0; i < 3; ++i) g.drawText (lines[i], 162, 112 + i * 34, 236, 26, juce::Justification::left);
+
+        meter (g, 420, processor.inLevel);
+        meter (g, 450, processor.outLevel);
+        text (g, "IN", 414, 208, 26, 16, 11, juce::Colours::silver);
+        text (g, "OUT", 444, 208, 30, 16, 11, juce::Colours::silver);
+
+        const char* labels[] = { "BRILHO", "CLAREZA", "VOZ LIMPA", "EFEITO", "INPUT", "OUTPUT", "RETUNE SPEED", "HUMANIZE", "TRANSPOSE", "ROBO", "FORMANT", "PORTAMENTO", "SCOOP", "FLEX-TUNE" };
+        for (int i = 0; i < 14; ++i) text (g, labels[i], sliders[i].getX(), sliders[i].getY() - 20, sliders[i].getWidth(), 18, 12, juce::Colours::white);
+        for (int i = 0; i < 4; ++i)                    // intervalos de cada voz de harmonia
+        {
+            g.setColour (juce::Colour (0xff141518));
+            g.fillRoundedRectangle ((float) boxes[4 + i].getX() - 8, 436, (float) boxes[4 + i].getWidth() + 16, 60, 6);
+            text (g, "INTERVALO VOZ " + juce::String (i + 1), boxes[4 + i].getX(), 442, boxes[4 + i].getWidth(), 18, 12, juce::Colours::silver);
+        }
+        g.setColour (juce::Colour (0xff141518));                       // editor de voz
+        g.fillRoundedRectangle (48.0f, 504.0f, 824.0f, 172.0f, 6.0f);
+        text (g, "EDITAR VOZ DE HARMONIA", 56, 508, 330, 14, 11, juce::Colours::silver);
+        text (g, "TIPO DE HARMONIA", 420, 508, 150, 14, 10, juce::Colours::silver);
+        text (g, "ACORDE", 590, 508, 150, 14, 10, juce::Colours::silver);
+        const char* voiceLabels[] = { "NIVEL", "PAN", "GENDER", "DETUNE", "VIBRATO", "TIMING" };
+        for (int k = 0; k < 6; ++k) text (g, voiceLabels[k], sliders[14 + k].getX(), sliders[14 + k].getY() - 18, 100, 16, 12, juce::Colours::white);
+        text (g, "MOTOR DO ROBO", 660, 14, 110, 16, 10, juce::Colours::silver);
+        text (g, "BENDING", 780, 14, 90, 16, 10, juce::Colours::silver);
+        g.setColour (processor.note >= 0 ? juce::Colour (0xff66ff66) : juce::Colour (0xff1c3a1c));    // LED Lock: nota reconhecida
+        g.fillEllipse (152.0f, 223.0f, 7.0f, 7.0f);
+        text (g, "LOCK", 162, 219, 40, 14, 10, juce::Colours::silver);
+        const char* sections[] = { "MODO", "VOZES", "TOM", "ESCALA" };
+        for (int i = 0; i < 4; ++i)
+        {
+            g.setColour (juce::Colour (0xff141518));
+            g.fillRoundedRectangle ((float) boxes[i].getX() - 8, 356, (float) boxes[i].getWidth() + 16, 76, 6);
+            text (g, sections[i], boxes[i].getX(), 364, boxes[i].getWidth(), 18, 13, juce::Colours::silver);
+        }
+    }
+
+    void resized() override
+    {
+        power.setBounds (52, 130, 70, 56);
+        for (int i = 0; i < 4; ++i)
+        {
+            boxes[4 + i].setBounds (60 + i * 208, 462, 180, 28);
+            sliders[i].setBounds (496 + i * 70, 108, 68, 92);
+            boxes[i].setBounds (60 + i * 208, 390, 180, 30);
+        }
+        sliders[4].setBounds (792, 100, 70, 84);
+        sliders[5].setBounds (792, 198, 70, 84);
+        for (int i = 6; i < 10; ++i) sliders[i].setBounds (496 + (i - 6) * 70, 236, 68, 92);
+        sliders[10].setBounds (296, 236, 68, 92);
+        sliders[11].setBounds (140, 236, 68, 92);
+        sliders[12].setBounds (218, 236, 68, 92);
+        boxes[8].setBounds (660, 32, 110, 26);
+        boxes[9].setBounds (780, 32, 90, 26);
+        for (int i = 0; i < 4; ++i) voiceBtn[i].setBounds (60 + i * 84, 526, 76, 26);
+        boxes[10].setBounds (420, 526, 150, 26);
+        boxes[11].setBounds (590, 526, 150, 26);
+        for (int k = 0; k < 6; ++k) sliders[14 + k].setBounds (60 + k * 134, 582, 100, 90);
+        sliders[13].setBounds (370, 236, 68, 92);
+    }
+
+private:
+    static void text (juce::Graphics& g, const juce::String& t, int x, int y, int w, int h, float size,
+                      juce::Colour colour, int style = juce::Font::plain)
+    {
+        g.setColour (colour);
+        g.setFont (juce::Font (juce::FontOptions (size, style)));
+        g.drawText (t, x, y, w, h, juce::Justification::centred);
+    }
+    static void meter (juce::Graphics& g, int x, float level)
+    {
+        const float db = juce::Decibels::gainToDecibels (level, -60.0f);
+        for (int i = 0; i < 10; ++i)
+        {
+            const bool lit = db > -36.0f + 4.0f * (float) i;
+            const auto colour = i > 8 ? juce::Colours::red : i > 6 ? juce::Colours::orange : juce::Colours::limegreen;
+            g.setColour (colour.withAlpha (lit ? 1.0f : 0.15f));
+            g.fillRect (x, 194 - i * 10, 14, 7);
+        }
+    }
+    void timerCallback() override
+    {
+        repaint (140, 90, 340, 142);
+    }
+
+    void selectVoice (int v)
+    {
+        selectedVoice = v;
+        const char* names[] = { "level", "pan", "gender", "detune", "vib", "timing" };
+        for (int k = 0; k < 6; ++k)
+        {
+            voiceLinks[k].reset();                       // liga os 6 botoes aos parametros da voz escolhida
+            voiceLinks[k] = std::make_unique<APVTS::SliderAttachment> (processor.params, "v" + juce::String (v + 1) + names[k], sliders[14 + k]);
+        }
+        for (int i = 0; i < 4; ++i) voiceBtn[i].setToggleState (i == v, juce::dontSendNotification);
+    }
+
+    juce::TextButton voiceBtn[4];
+    std::unique_ptr<APVTS::SliderAttachment> voiceLinks[6];
+    int selectedVoice = 0;
+    RackLook look;
+    DigiListProcessor& processor;
+    juce::ComboBox boxes[12];
+    juce::Slider sliders[20];
+    juce::TextButton power;
+    std::unique_ptr<APVTS::ComboBoxAttachment> boxLinks[12];
+    std::unique_ptr<APVTS::SliderAttachment> sliderLinks[14];
+    std::unique_ptr<APVTS::ButtonAttachment> powerLink;
+};

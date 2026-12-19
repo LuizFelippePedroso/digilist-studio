@@ -1,0 +1,353 @@
+// Junta o motor de harmonia (modo Vocalist) com um vocoder LPC (modo Robo)
+#pragma once
+#include "Harmonizer.h"
+#include "Vocoder.h"
+#include "Lpc.h"
+
+namespace digi
+{
+struct VoiceCtl { float level = 0.7f, pan = 0.0f, gender = 0.0f, detune = 0.0f, vibrato = 0.0f, timing = 0.0f; };
+
+struct Controls { int mode = 0, voices = 2, key = 0, scale = 0; float tone = 0.7f, clarity = 0.5f, dry = 0.0f, fx = 0.8f, retune = 0.0f, humanize = 0.0f, transpose = 0.0f, robot = 0.3f, formant = 0.0f, portamento = 0.0f, scoop = 0.0f;
+                  int robotType = 0;                       // 0 = Talker (LPC), 1 = Bandas
+                  bool stepped = false;                    // Bending: Smooth ou Stepped
+                  int harmType = 0, chordType = 0;         // Harmony: Scalic / Chromatic / Chordal; tipo do acorde
+                  float flex = 0.0f;                       // Flex-Tune
+                  std::array<VoiceCtl, 4> vc {};
+                  std::array<int, 4> interval { 6, 8, 4, 0 }; };
+
+class Engine
+{
+public:
+    void prepare (double newRate)
+    {
+        rate = (float) newRate;
+        lpc.prepare (rate);
+        gateAmp = gateEnv = hpPrev = hpIn = 0.0f; gateOpen = false; lastFormant = -1.0f;
+        dec = std::max (1, (int) std::lround (newRate / 11025.0));
+        light.prepare (newRate / dec, (int) (newRate / dec / 75.0));
+        low.assign ((size_t) light.frameSize(), 0.0f);
+        acc = 0; dc = lp1 = lp2 = voicedMix = 0; tick = 0; voicedNow = false; hang = 0; keys = { -1, -1, -1, -1 }; history = {}; hz = target_ = {}; dirty = true; seed = 1;
+        harmony.prepare (newRate);
+        latency = harmony.getLatency();
+        audio.assign ((size_t) latency, 0.0f);
+        notes.assign ((size_t) latency, -1);
+        pos = 0;
+        note = tracked = -1;
+        hp1 = hp2 = last1 = last2 = 0.0f;
+        lpL = lpR = dlp = 0.0f; digitalBase = -2; hang = 0;
+        levL = levR = levD = {};
+        robotCarrier.prepare (rate); digitalCarrier.prepare (rate);
+        for (auto& v : robotVocoder) { v.prepare (rate); v.setTimes (1.5f, 18.0f); v.setFormant (1.12f); }   // articulacao precisa, timbre metalico
+        digitalVocoder.prepare (rate); digitalVocoder.setTimes (6.0f, 55.0f);                           // ataques suaves
+    }
+    int getLatency() const { return latency; }
+    void midiClear() { keys = { -1, -1, -1, -1 }; dirty = true; }
+    int getNote() const    { return note; }
+    int heldKeys() const   { int n = 0; for (int h : keys) n += h >= 0; return n; }
+    // Opcional: teclas MIDI presas mandam nas notas do robo
+    void midi (int n, bool on)
+    {
+        if (on) { for (auto h : keys) if (h == n) return;           // nota repetida: ignora
+                  for (auto& h : keys) if (h < 0) { h = n; break; } }
+        else for (auto& h : keys) if (h == n) h = -1;
+        dirty = true;
+    }
+
+    void set (const Controls& c)
+    {
+        dirty = dirty || c.voices != ctl.voices || c.key != ctl.key || c.scale != ctl.scale;
+        if (c.key != ctl.key) hist = {};
+        ctl = c;
+        harmony.setSpeed (1.0f - c.retune);        // retune 0 = trava na hora (efeito estalado)
+        harmony.setTune (c.humanize, c.transpose);
+        harmony.setSmooth (! c.stepped);                          // Bending
+        harmony.setPortamento (c.portamento);
+        const float formantShift = std::pow (2.0f, c.formant * 0.5f);
+        if (formantShift != lastFormant) { lastFormant = formantShift; for (auto& v : robotVocoder) v.setFormant (formantShift); }
+        harmony.setKey (effectiveKey(), c.mode == 4 ? 8 : c.scale);   // Formant nao muda a nota: escala cromatica
+        midiDrives = c.mode == 1 && heldKeys() > 0;                // Digital: voz segue as teclas tocadas
+        const Mode harmMode = (c.mode == 1 || c.mode == 2) ? (c.harmType == 1 ? Mode::chromatic : c.harmType == 2 ? Mode::chordal : Mode::scalic) : Mode::scalic;
+        harmony.setMode (midiDrives ? Mode::vocoder : harmMode);
+        harmony.setChord (effectiveKey(), c.chordType);
+        harmony.setFlex (c.flex);
+        for (int v = 0; v < 4; ++v) harmony.setMidiNote (v, midiDrives ? keys[(size_t) v] : -1);
+        const int voicesOn = c.mode == 3 ? 0 : c.mode == 4 ? 1 : c.voices - 1;    // Pitch: sem vozes; Formant: 1
+        for (int v = 0; v < 4; ++v)
+        {
+            VoiceSettings s;
+            s.interval = c.mode == 4 ? 5 : c.interval[(size_t) v];
+            s.enabled = v < voicesOn;
+            s.formant = (c.mode == 4 && v == 0) ? std::pow (2.0f, c.formant * 0.5f) : 1.0f;
+            static const int chromatic[11] = { -12, -9, -7, -5, -4, 0, 4, 5, 7, 9, 12 };      // intervalos fixos
+            static const int chordSteps[11] = { -3, -3, -2, -2, -1, 0, 1, 1, 2, 2, 3 };       // notas do acorde acima/abaixo
+            s.semitones = chromatic[std::clamp (c.interval[(size_t) v], 0, 10)];
+            s.chordStep = chordSteps[std::clamp (c.interval[(size_t) v], 0, 10)];
+            const auto& vc = c.vc[(size_t) v];
+            s.detune = c.mode == 4 ? 0.0f : vc.detune;
+            s.timingMs = c.mode == 4 ? 0.0f : vc.timing;
+            s.vibDepth = c.mode == 4 ? 0.0f : vc.vibrato;
+            if (c.mode != 4) s.formant = std::pow (2.0f, vc.gender * 0.33f);                   // Gender por voz
+            s.attackMs = 10.0f; s.releaseMs = 80.0f;
+            s.scoopAmount = c.mode == 4 ? 0.0f : c.scoop * 2.0f; s.scoopRate = 5.0f; s.scoopChance = 60.0f;
+            harmony.setVoice (v, s);
+        }
+    }
+
+    // Uma amostra de voz entra, saem esquerda e direita
+    void process (float x, float& left, float& right)
+    {
+        const float x0 = x;                              // voz original (sem filtro)
+        x = conditioned (x);                             // corta graves e ruido de fundo antes de detectar a nota
+        const float k = 0.002f;                          // botoes suavizados: sem estalos
+        cur.fx += k * (ctl.fx - cur.fx);  cur.dry += k * (ctl.dry - cur.dry);  cur.tone += k * (ctl.tone - cur.tone);
+        cur.clarity += k * (ctl.clarity - cur.clarity);  cur.robot += k * (ctl.robot - cur.robot);
+        Harmonizer::Frame f;
+        if (ctl.mode >= 1) f = harmony.process (x);
+        else track (x);
+        const float voice = audio[(size_t) pos];         // voz atrasada, alinhada com as harmonias
+        audio[(size_t) pos] = x0;
+        const int shown = ctl.mode >= 1 ? harmony.getSungNote() : tracked;
+        note = notes[(size_t) pos];
+        notes[(size_t) pos] = shown;
+        pos = (pos + 1) % latency;
+        if (++autoTick >= 512)
+        {
+            autoTick = 0;
+            for (auto& h : hist) h *= 0.99942f;                        // esquece devagar (~14 s)
+            const int raw = ctl.mode >= 1 ? harmony.getSungNote() : rawNote;
+            if (raw >= 0) hist[(size_t) (raw % 12)] += 1.0f;
+            updateAutoKey();
+        }
+
+        left = right = voice * cur.dry;
+        if (ctl.mode >= 1)
+        {
+            const float tuned = f.corrected * f.gain + voice * (1.0f - f.gain);      // sua voz ja corrigida
+            float lead = 0.0f;
+            if      (ctl.mode == 1) lead = (midiDrives ? 0.0f : 0.85f * tuned) + 0.9f * cur.robot * digitalLayer (voice);   // DIGITAL
+            else if (ctl.mode == 2) lead = 0.85f * voice;                                              // HARMONY
+            else if (ctl.mode == 3) lead = tuned;                                                      // PITCH
+            else                    lead = voice * (1.0f - f.gain);                                    // FORMANT (consoantes)
+            lead *= cur.fx;
+            left += lead; right += lead;
+            for (int v = 0; v < 4; ++v)
+            {
+                lvl[(size_t) v] += 0.002f * (ctl.vc[(size_t) v].level - lvl[(size_t) v]);        // nivel e pan por voz, suavizados
+                pnn[(size_t) v] += 0.002f * (0.5f + 0.5f * ctl.vc[(size_t) v].pan - pnn[(size_t) v]);
+                const float h = f.voice[(size_t) v] * (ctl.mode == 4 ? 1.0f : lvl[(size_t) v]) * cur.fx;
+                const float p = ctl.mode == 4 ? 0.5f : pnn[(size_t) v];
+                left += h * (1.0f - p); right += h * p;
+            }
+            left = 0.95f * std::tanh (left); right = 0.95f * std::tanh (right);
+            return;
+        }
+        float rl, rr;
+        robot (voice, rl, rr);                                  // ROBO: vocoder multibanda
+        left += rl * cur.fx; right += rr * cur.fx;
+    }
+
+private:
+    struct Level { float in = 0, out = 0, inF = 0, outF = 0, gain = 0.6f; };
+    // Tom escolhido pelo usuario (0-11) ou, em "Auto", o tom que melhor encaixa nas notas cantadas
+    int effectiveKey() const { return ctl.key < 12 ? ctl.key : autoKey; }
+
+    void updateAutoKey()
+    {
+        if (ctl.key < 12) return;
+        static const float major[] = { 6.35f, 2.23f, 3.48f, 2.33f, 4.38f, 4.09f, 2.52f, 5.19f, 2.39f, 3.66f, 2.29f, 2.88f };
+        static const float minor[] = { 6.33f, 2.68f, 3.52f, 5.38f, 2.60f, 3.53f, 2.54f, 4.75f, 3.98f, 2.69f, 3.34f, 3.17f };
+        float total = 0.0f;
+        for (float h : hist) total += h;
+        if (total < 60.0f) return;                                      // ainda ouvindo
+        const float mean = total / 12.0f;
+        float bestScore = -2.0f; int bestMajor = autoMajor;
+        for (int k = 0; k < 12; ++k)
+            for (int isMinor = 0; isMinor < 2; ++isMinor)
+            {
+                const float* prof = isMinor ? minor : major;
+                float xy = 0, xx = 0, yy = 0, my = 0;
+                for (int i = 0; i < 12; ++i) my += prof[i] / 12.0f;
+                for (int i = 0; i < 12; ++i)
+                {
+                    const float x = hist[(size_t) ((i + k) % 12)] - mean, y = prof[i] - my;
+                    xy += x * y; xx += x * x; yy += y * y;
+                }
+                const float score = xy / std::sqrt (xx * yy + 1.0e-9f);
+                if (score > bestScore) { bestScore = score; bestMajor = isMinor ? (k + 3) % 12 : k; }   // menor vira a maior relativa
+            }
+        if (bestMajor == autoMajor) return;
+        if (autoMajor >= 0 && bestScore < autoScore + 0.03f) return;    // so troca de tom com folga
+        autoMajor = bestMajor; autoScore = bestScore;
+        const bool minorScale = ctl.scale == 1 || ctl.scale == 6 || ctl.scale == 7;
+        autoKey = minorScale ? (autoMajor + 9) % 12 : ctl.scale == 5 ? (autoMajor + 2) % 12 : autoMajor;
+        harmony.setKey (autoKey, ctl.scale);
+        dirty = true;
+    }
+
+    void track (float x)
+    {
+        const float c = 1.0f - std::exp (-6.2831853f * 1400.0f / rate);
+        lp1 += c * (x - lp1); lp2 += c * (lp1 - lp2);
+        if (++tick < dec) return;
+        tick = 0;
+        low[(size_t) acc] = lp2;
+        if (++acc < (int) low.size()) return;
+        const float p = light.detect (low.data());
+        const int step = (int) low.size() / 6;
+        std::copy (low.begin() + step, low.end(), low.begin());
+        acc -= step;
+        voicedNow = p > 0.0f;
+        if (! voicedNow) { rawNote = -1; return; }
+        std::rotate (history.begin(), history.begin() + 1, history.end());
+        history.back() = hzToMidi (rate / (float) dec / p);
+        if (tracked < 0) history.fill (history.back());
+        auto sorted = history;
+        std::sort (sorted.begin(), sorted.end());
+        const float m = sorted[2];
+        rawNote = (int) std::lround (m);
+
+        int best = -1;                                   // nota da escala mais proxima
+        for (int n = (int) m - 3; n <= (int) m + 4; ++n)
+            if (harmonyNote (n, effectiveKey(), ctl.scale, 0) == n && (best < 0 || std::abs (m - (float) n) < std::abs (m - (float) best)))
+                best = n;
+        const bool stale = tracked < 0 || harmonyNote (tracked, effectiveKey(), ctl.scale, 0) != tracked;
+        if (stale || std::abs (m - (float) best) < std::abs (m - (float) tracked) - 0.35f)
+        {
+            tracked = best;
+            dirty = true;
+        }
+    }
+
+    // ROBO: vocoder multibanda com portadora sintetizada na nota da escala
+    void robot (float voice, float& left, float& right)
+    {
+        if (note >= 0 && note != held) { held = note; dirty = true; }
+        int played = 0;
+        std::array<int, 4> play {};
+        for (int h : keys) if (h >= 0) play[(size_t) played++] = h;
+        if (dirty)
+        {
+            dirty = false;
+            const int steps[] = { 0, 2, 4, -100 };
+            const int voices = played > 0 ? played : ctl.voices;
+            for (int v = 0; v < voices; ++v)
+                robotCarrier.setNote (v, midiToHz ((float) (played > 0 ? play[(size_t) v] : harmonyNote (held, effectiveKey(), ctl.scale, steps[v]))));
+            robotCarrier.setCount (voices);
+        }
+        hang = voicedNow ? (int) (rate * 0.12f) : std::max (0, hang - 1);
+        voicedMix += 0.004f * ((hang > 0 || played > 0 ? 1.0f : 0.0f) - voicedMix);
+
+        float cl, cr;
+        robotCarrier.next (0.004f, 0.003f, 0.45f, cl, cr);                 // notas trocam rapido, como num teclado
+        seed = seed * 1664525u + 1013904223u;
+        const float noise = ((float) (seed >> 16) / 32768.0f - 1.0f) * 0.5f;
+        cl = cl * voicedMix + noise * (1.0f - voicedMix);
+        cr = cr * voicedMix + noise * (1.0f - voicedMix);
+
+        float l, r;
+        if (ctl.robotType == 0)                                             // Talker: LPC, com consoantes limpas
+        {
+            lpc.push (voice);
+            const float duck = 1.0f - 0.85f * lpc.sibilance();
+            l = lpc.synth (cl, 0) * duck; r = lpc.synth (cr, 1) * duck;
+        }
+        else { l = robotVocoder[0].process (voice, cl); r = robotVocoder[1].process (voice, cr); }
+        const float fc = 1500.0f * std::pow (5.0f, cur.tone);               // Brilho: 1,5 kHz a 7,5 kHz
+        const float k = 1.0f - std::exp (-6.2831853f * fc / rate);
+        lpL += k * (l - lpL); lpR += k * (r - lpR);
+        const float hf = consonants (voice) * cur.clarity * (ctl.robotType == 0 ? 0.6f + 0.8f * lpc.sibilance() : 1.0f);                  // Clareza: sibilantes da voz original
+        const float a = leveled (voice, lpL, levL), b = leveled (voice, lpR, levR);
+        const float mid = 0.5f * (a + b), side = 0.5f * (a - b) * 0.25f;     // largura leve, como no aparelho
+        left = mid + side + hf; right = mid - side + hf;
+    }
+
+    // DIGITAL: camada suave de vocoder com acorde da escala, junto com a voz natural e as harmonias
+    float digitalLayer (float voice)
+    {
+        const int base = note;
+        if (base != digitalBase || dirty)
+        {
+            digitalBase = base;
+            const int steps[] = { 0, 2, 4 };
+            for (int v = 0; v < 3; ++v) digitalCarrier.setNote (v, midiToHz ((float) (base >= 0 ? harmonyNote (base, effectiveKey(), ctl.scale, steps[v]) : 60)));
+            digitalCarrier.setCount (3);
+            dirty = false;
+        }
+        float cl, cr;
+        digitalCarrier.next (0.0008f, 0.002f, 0.0f, cl, cr);               // desliza entre as notas
+        const float y = digitalVocoder.process (voice, 0.5f * (cl + cr));
+        const float fc = 1200.0f * std::pow (4.0f, cur.tone);
+        dlp += (1.0f - std::exp (-6.2831853f * fc / rate)) * (y - dlp);
+        return leveled (voice, dlp, levD);
+    }
+
+    // Entrada: filtro de graves (~90 Hz) e portao de ruido, so para detectar e processar (a voz limpa e a original)
+    float conditioned (float x)
+    {
+        const float a = std::exp (-6.2831853f * 90.0f / rate);
+        const float y = a * (hpPrev + x - hpIn);
+        hpIn = x; hpPrev = y;
+        gateEnv += (std::abs (y) > gateEnv ? 0.02f : 0.0004f) * (std::abs (y) - gateEnv);
+        if (gateEnv > 0.004f) gateOpen = true; else if (gateEnv < 0.002f) gateOpen = false;      // histerese (~-48 dBFS)
+        gateAmp += (gateOpen ? 0.02f : 0.002f) * ((gateOpen ? 1.0f : 0.0f) - gateAmp);
+        return y * gateAmp;
+    }
+
+    float consonants (float voice)
+    {
+        const float a = std::exp (-6.2831853f * 3500.0f / rate);
+        const float h = a * (hp1 + voice - last1);
+        last1 = voice; hp1 = h;
+        hp2 = a * (hp2 + h - last2); last2 = h;
+        return hp2;
+    }
+
+    // Mantem o volume do efeito parecido com o da voz que entrou
+    static float leveled (float voice, float out, Level& s)
+    {
+        s.in += 0.0004f * (voice * voice - s.in);
+        s.out += 0.0004f * (out * out - s.out);
+        s.inF += 0.002f * (voice * voice - s.inF);                        // medida rapida (~10 ms): corta o excesso no ataque
+        s.outF += 0.002f * (out * out - s.outF);
+        if (s.inF >= 1.0e-6f) s.gain = std::min (s.gain, std::clamp (std::sqrt (s.inF / (s.outF + 1.0e-9f)), 0.05f, 4.0f));
+        if (s.in >= 1.0e-6f)                                              // silencio: segura o ultimo ganho bom
+        {
+            const float match = std::clamp (std::sqrt (s.in / (s.out + 1.0e-9f)), 0.05f, 4.0f);
+            s.gain += (match < s.gain ? 0.02f : 0.001f) * (match - s.gain);   // desce rapido, sobe devagar
+        }
+        return 0.95f * std::tanh (out * s.gain);
+    }
+
+    Harmonizer harmony;
+    Carrier robotCarrier, digitalCarrier;
+    std::array<Vocoder, 2> robotVocoder;
+    LpcVocoder lpc;
+    float gateAmp = 0, gateEnv = 0, hpPrev = 0, hpIn = 0, lastFormant = -1.0f;
+    bool gateOpen = false, midiDrives = false;
+    std::array<float, 4> lvl { 0.7f, 0.7f, 0.7f, 0.7f }, pnn { 0.5f, 0.5f, 0.5f, 0.5f };
+    Vocoder digitalVocoder;
+    float lpL = 0, lpR = 0, dlp = 0;
+    int digitalBase = -2;
+    PitchDetector light;
+    std::vector<float> low;
+    std::array<float, 5> history {};
+    std::array<float, 4> hz {}, target_ {};
+    float dc = 0, lp1 = 0, lp2 = 0, voicedMix = 0, inPow = 0, outPow = 0;
+    bool voicedNow = false;
+    std::array<int, 4> keys { -1, -1, -1, -1 };
+    int dec = 4, tick = 0, acc = 0, tracked = -1;
+    bool dirty = true;
+    int hang = 0;
+    std::array<float, 12> hist {};
+    int autoKey = 0, autoMajor = -1, autoTick = 0, rawNote = -1;
+    float autoScore = 0.0f;
+    std::uint32_t seed = 1;
+    Controls ctl, cur;
+    std::vector<float> audio;
+    std::vector<int> notes;
+    float rate = 44100, hp1 = 0, hp2 = 0, last1 = 0, last2 = 0;
+    Level levL, levR, levD;
+    int latency = 1, pos = 0, note = -1, held = 60;
+};
+}
