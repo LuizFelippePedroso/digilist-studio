@@ -120,7 +120,7 @@ public:
         const bool pitched = (ctl.mode >= 1 ? harmony.isVoiced() : voicedNow) && clarity > clarityMin;
         voiceHold = pitched ? (int) (rate * 0.14f) : std::max (0, voiceHold - 1);
         const float jit = ctl.mode >= 1 ? harmony.getJitter() : jitterRobo;
-        const float reliable = std::clamp ((0.35f - jit) / 0.15f, 0.0f, 1.0f);        // nota instavel = nao confia
+        const float reliable = std::clamp ((1.6f - jit) / 0.8f, 0.0f, 1.0f);          // so desliga quando a nota esta em total desordem (ruido)
         const float target = voiceHold > 0 ? reliable : 0.0f;
         conf += (target > conf ? 0.01f : 0.003f) * (target - conf);
         notes[(size_t) pos] = shown;

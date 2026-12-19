@@ -55,7 +55,7 @@ public:
         // Sem vale claro (voz soprosa): usa o melhor vale, se ainda for razoavel
         int best = minPeriod;
         for (int lag = minPeriod + 1; lag < maxPeriod; ++lag) if (diff[(size_t) lag] < diff[(size_t) best]) best = lag;
-        if (diff[(size_t) best] < 0.18f && best > minPeriod + 1 && best + 1 < maxPeriod)   // sussurro e ruido nao passam
+        if (diff[(size_t) best] < 0.21f && best > minPeriod + 1 && best + 1 < maxPeriod)   // sussurro e ruido nao passam
         {
             clarity_ = 1.0f - diff[(size_t) best];
             const float a = diff[(size_t) best - 1], b = diff[(size_t) best], c = diff[(size_t) best + 1];
