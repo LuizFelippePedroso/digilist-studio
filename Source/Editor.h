@@ -102,7 +102,7 @@ public:
         g.fillRect (152, 102, 250, 118);
         const int n = processor.note;
         const juce::String lines[] = { boxes[0].getText().toUpperCase() + " / " + boxes[1].getText(),
-                                       "KEY: " + boxes[2].getText() + " " + boxes[3].getText(),
+                                       "KEY: " + (boxes[2].getSelectedId() == 13 ? (processor.autoKeyShown < 0 ? juce::String ("Auto...") : juce::String ("Auto ") + keyNames[processor.autoKeyShown]) : boxes[2].getText()) + " " + boxes[3].getText(),
                                        "NOTE: " + (n < 0 ? juce::String ("--") : juce::MidiMessage::getMidiNoteName (n, true, true, 4)) };
         g.setColour (juce::Colour (0xff17240a));
         g.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 19.0f, juce::Font::bold)));
@@ -203,6 +203,7 @@ private:
         for (int i = 0; i < 4; ++i) voiceBtn[i].setToggleState (i == v, juce::dontSendNotification);
     }
 
+    const char* keyNames[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
     juce::ComboBox presetBox;
     juce::TextButton voiceBtn[4];
     std::unique_ptr<APVTS::SliderAttachment> voiceLinks[6];

@@ -79,19 +79,16 @@ static const std::vector<Preset>& factoryPresets()
         { "Init (padrao)", {} },
         // Harmonizador travado na escala, vozes abertas no estereo. Toque teclas MIDI para a voz seguir as notas.
         { "Digital Love (estilo Vocalist)", { { "mode", 1 }, { "voices", 2 }, { "retune", 0 }, { "robot", 12 }, { "bend", 1 }, { "fx", 100 }, { "tone", 70 },
-            { "i1", 6 }, { "i2", 8 }, { "v1level", 55 }, { "v1pan", -60 }, { "v1detune", 9 }, { "v1timing", 12 },
-            { "v2level", 50 }, { "v2pan", 60 }, { "v2detune", -9 }, { "v2timing", 18 } } },
+            { "i1", 6 }, { "i2", 8 }, { "v1level", 50 }, { "v1pan", -60 }, { "v1detune", 5 }, { "v1timing", 10 },
+            { "v2level", 45 }, { "v2pan", 60 }, { "v2detune", -5 }, { "v2timing", 16 } } },
         // Vocoder LPC (estilo Talker), consoantes limpas
         { "Harder Better (estilo Talker)", { { "mode", 0 }, { "rtype", 0 }, { "voices", 0 }, { "fx", 100 }, { "tone", 85 }, { "clarity", 60 } } },
-        // Voz com Auto-Tune audivel e dobras suaves
-        { "Fireflies (Auto-Tune suave)", { { "mode", 1 }, { "voices", 1 }, { "robot", 0 }, { "retune", 38 }, { "flex", 25 }, { "humanize", 25 }, { "fx", 100 }, { "tone", 70 }, { "dry", 0 },
-            { "formant", 0 }, { "transpose", 0 }, { "i1", 5 }, { "v1level", 32 }, { "v1pan", 40 }, { "v1gender", 0 }, { "v1detune", 5 }, { "v1timing", 15 } } },
-        // Fireflies como era antes (duas dobras em unissono, Retune 30)
-        { "Fireflies (original)", { { "mode", 1 }, { "voices", 2 }, { "robot", 0 }, { "retune", 30 }, { "fx", 100 }, { "tone", 80 }, { "dry", 10 },
-            { "i1", 5 }, { "i2", 5 }, { "v1level", 45 }, { "v1pan", -50 }, { "v1detune", 8 }, { "v1timing", 14 },
-            { "v2level", 45 }, { "v2pan", 50 }, { "v2detune", -8 }, { "v2timing", 22 } } },
+        // Auto-Tune audivel (Retune 30) e duas dobras discretas em unissono, bem baixinhas para nao "sujar" a voz
+        { "Fireflies (Auto-Tune suave)", { { "mode", 1 }, { "voices", 2 }, { "robot", 0 }, { "retune", 30 }, { "fx", 100 }, { "tone", 80 }, { "dry", 10 },
+            { "i1", 5 }, { "i2", 5 }, { "v1level", 38 }, { "v1pan", -50 }, { "v1detune", 4 }, { "v1timing", 12 },
+            { "v2level", 38 }, { "v2pan", 50 }, { "v2detune", -4 }, { "v2timing", 18 } } },
         // Harmonizador usado como correcao dura, com formant deslocado
-        { "Blue (estilo Eiffel 65)", { { "mode", 3 }, { "retune", 0 }, { "formant", 35 }, { "fx", 100 } } } };
+        { "Blue (estilo Eiffel 65)", { { "mode", 3 }, { "retune", 0 }, { "formant", 20 }, { "fx", 100 } } } };
     return p;
 }
 
@@ -200,6 +197,7 @@ public:
             outPeak = std::max (outPeak, std::abs (buffer.getSample (0, i)));
         }
         note = engine.getNote();
+        autoKeyShown = engine.getAutoKey();
         inLevel = inPeak; outLevel = outPeak;
     }
     using AudioProcessor::processBlock;
@@ -236,7 +234,7 @@ public:
     }
 
     APVTS params;
-    std::atomic<int> note { -1 };
+    std::atomic<int> note { -1 }, autoKeyShown { -1 };
     std::atomic<float> inLevel { 0.0f }, outLevel { 0.0f };
 
 private:

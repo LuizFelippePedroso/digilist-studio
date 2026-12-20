@@ -44,6 +44,7 @@ public:
     int getLatency() const { return latency; }
     void midiClear() { keys = { -1, -1, -1, -1 }; dirty = true; }
     int getNote() const    { return note; }
+    int getAutoKey() const { return autoMajor < 0 ? -1 : autoKey; }          // -1 = ainda ouvindo
     float getConfidence() const { return conf; }
     float getClarity() const { return clarity; }
     float getJitter() const { return ctl.mode >= 1 ? harmony.getJitter() : jitterRobo; }
@@ -69,7 +70,7 @@ public:
         harmony.setPortamento (c.portamento);
         const float formantShift = std::pow (2.0f, c.formant * 0.5f);
         if (formantShift != lastFormant) { lastFormant = formantShift; for (auto& v : robotVocoder) v.setFormant (formantShift); }
-        harmony.setKey (effectiveKey(), c.mode == 4 ? 8 : c.scale);   // Formant nao muda a nota: escala cromatica
+        harmony.setKey (effectiveKey(), c.mode == 4 ? 8 : effectiveScaleFor (c));   // Formant nao muda a nota: escala cromatica
         midiDrives = c.mode == 1 && heldKeys() > 0;                // Digital: voz segue as teclas tocadas
         const Mode harmMode = (c.mode == 1 || c.mode == 2) ? (c.harmType == 1 ? Mode::chromatic : c.harmType == 2 ? Mode::chordal : Mode::scalic) : Mode::scalic;
         harmony.setMode (midiDrives ? Mode::vocoder : harmMode);
@@ -120,9 +121,10 @@ public:
         const bool pitched = (ctl.mode >= 1 ? harmony.isVoiced() : voicedNow) && clarity > clarityMin;
         voiceHold = pitched ? (int) (rate * 0.14f) : std::max (0, voiceHold - 1);
         const float jit = ctl.mode >= 1 ? harmony.getJitter() : jitterRobo;
-        const float reliable = std::clamp ((1.6f - jit) / 0.8f, 0.0f, 1.0f);          // so desliga quando a nota esta em total desordem (ruido)
+        (void) jit;                                                                   // vibrato e saltos de nota nao reduzem mais o efeito
+        const float reliable = 1.0f;
         const float target = voiceHold > 0 ? reliable : 0.0f;
-        conf += (target > conf ? 0.01f : 0.003f) * (target - conf);
+        conf += (target > conf ? 0.02f : 0.0012f) * (target - conf);                   // entra rapido, sai devagar
         notes[(size_t) pos] = shown;
         pos = (pos + 1) % latency;
         if (++autoTick >= 512)
@@ -134,7 +136,7 @@ public:
             updateAutoKey();
         }
 
-        left = right = voice * (cur.dry * conf + 0.9f * (1.0f - conf));
+        left = right = voice * (cur.dry * conf + (1.0f - conf));                         // sem voz cantada, o original passa intacto
         if (ctl.mode >= 1)
         {
             const float tuned = f.corrected * f.gain + voice * (1.0f - f.gain);      // sua voz ja corrigida
@@ -165,6 +167,8 @@ private:
     struct Level { float in = 0, out = 0, inF = 0, outF = 0, gain = 0.6f; };
     // Tom escolhido pelo usuario (0-11) ou, em "Auto", o tom que melhor encaixa nas notas cantadas
     int effectiveKey() const { return ctl.key < 12 ? ctl.key : autoKey; }
+    int effectiveScale() const { return (ctl.key >= 12 && autoMajor < 0) ? 8 : ctl.scale; }   // ouvindo o tom: cromatica
+    int effectiveScaleFor (const Controls& c) const { return (c.key >= 12 && autoMajor < 0) ? 8 : c.scale; }
 
     void updateAutoKey()
     {
@@ -231,9 +235,9 @@ private:
 
         int best = -1;                                   // nota da escala mais proxima
         for (int n = (int) m - 3; n <= (int) m + 4; ++n)
-            if (harmonyNote (n, effectiveKey(), ctl.scale, 0) == n && (best < 0 || std::abs (m - (float) n) < std::abs (m - (float) best)))
+            if (harmonyNote (n, effectiveKey(), effectiveScale(), 0) == n && (best < 0 || std::abs (m - (float) n) < std::abs (m - (float) best)))
                 best = n;
-        const bool stale = tracked < 0 || harmonyNote (tracked, effectiveKey(), ctl.scale, 0) != tracked;
+        const bool stale = tracked < 0 || harmonyNote (tracked, effectiveKey(), effectiveScale(), 0) != tracked;
         if (stale || std::abs (m - (float) best) < std::abs (m - (float) tracked) - 0.35f)
         {
             tracked = best;
@@ -254,7 +258,7 @@ private:
             const int steps[] = { 0, 2, 4, -100 };
             const int voices = played > 0 ? played : ctl.voices;
             for (int v = 0; v < voices; ++v)
-                robotCarrier.setNote (v, midiToHz ((float) (played > 0 ? play[(size_t) v] : harmonyNote (held, effectiveKey(), ctl.scale, steps[v]))));
+                robotCarrier.setNote (v, midiToHz ((float) (played > 0 ? play[(size_t) v] : harmonyNote (held, effectiveKey(), effectiveScale(), steps[v]))));
             robotCarrier.setCount (voices);
         }
         hang = voicedNow ? (int) (rate * 0.12f) : std::max (0, hang - 1);
@@ -292,7 +296,7 @@ private:
         {
             digitalBase = base;
             const int steps[] = { 0, 2, 4 };
-            for (int v = 0; v < 3; ++v) digitalCarrier.setNote (v, midiToHz ((float) (base >= 0 ? harmonyNote (base, effectiveKey(), ctl.scale, steps[v]) : 60)));
+            for (int v = 0; v < 3; ++v) digitalCarrier.setNote (v, midiToHz ((float) (base >= 0 ? harmonyNote (base, effectiveKey(), effectiveScale(), steps[v]) : 60)));
             digitalCarrier.setCount (3);
             dirty = false;
         }
@@ -310,9 +314,9 @@ private:
         const float a = std::exp (-6.2831853f * 90.0f / rate);
         const float y = a * (hpPrev + x - hpIn);
         hpIn = x; hpPrev = y;
-        gateEnv += (std::abs (y) > gateEnv ? 0.02f : 0.0004f) * (std::abs (y) - gateEnv);
-        if (gateEnv > 0.004f) gateOpen = true; else if (gateEnv < 0.002f) gateOpen = false;      // histerese (~-48 dBFS)
-        gateAmp += (gateOpen ? 0.02f : 0.002f) * ((gateOpen ? 1.0f : 0.0f) - gateAmp);
+        gateEnv += (std::abs (y) > gateEnv ? 0.02f : 0.0002f) * (std::abs (y) - gateEnv);
+        if (gateEnv > 0.0025f) gateOpen = true; else if (gateEnv < 0.0010f) gateOpen = false;   // histerese (~-52 dBFS)
+        gateAmp += (gateOpen ? 0.02f : 0.0004f) * ((gateOpen ? 1.0f : 0.0f) - gateAmp);        // fecha devagar: o fim da nota nao e cortado
         return y * gateAmp;
     }
 
