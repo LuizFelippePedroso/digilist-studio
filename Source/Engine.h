@@ -9,6 +9,7 @@ namespace digi
 struct VoiceCtl { float level = 0.7f, pan = 0.0f, gender = 0.0f, detune = 0.0f, vibrato = 0.0f, timing = 0.0f; };
 
 struct Controls { int mode = 0, voices = 2, key = 0, scale = 0; float tone = 0.7f, clarity = 0.5f, dry = 0.0f, fx = 0.8f, retune = 0.0f, humanize = 0.0f, transpose = 0.0f, robot = 0.3f, formant = 0.0f, portamento = 0.0f, scoop = 0.0f;
+                  float cents = 0.0f;                      // ajuste fino em cents (soma ao Transpose)
                   int robotType = 0;                       // 0 = Talker (LPC), 1 = Bandas
                   bool stepped = false;                    // Bending: Smooth ou Stepped
                   int harmType = 0, chordType = 0;         // Harmony: Scalic / Chromatic / Chordal; tipo do acorde
@@ -44,7 +45,8 @@ public:
     int getLatency() const { return latency; }
     void midiClear() { keys = { -1, -1, -1, -1 }; dirty = true; }
     int getNote() const    { return note; }
-    int getAutoKey() const { return autoMajor < 0 ? -1 : autoKey; }          // -1 = ainda ouvindo
+    int getAutoKey() const { return autoMajor < 0 ? -1 : effectiveKey(); }          // -1 = ainda ouvindo
+    int getAutoMinor() const { return autoMajor < 0 ? -1 : (effectiveScale() == 1 || effectiveScale() == 6 || effectiveScale() == 7) ? 1 : 0; }
     float getConfidence() const { return conf; }
     float getClarity() const { return clarity; }
     float getJitter() const { return ctl.mode >= 1 ? harmony.getJitter() : jitterRobo; }
@@ -65,7 +67,7 @@ public:
         if (c.key != ctl.key) hist = {};
         ctl = c;
         harmony.setSpeed (1.0f - c.retune);        // retune 0 = trava na hora (efeito estalado)
-        harmony.setTune (c.humanize, c.transpose);
+        harmony.setTune (c.humanize, c.transpose + c.cents * 0.01f);
         harmony.setSmooth (! c.stepped);                          // Bending
         harmony.setPortamento (c.portamento);
         const float formantShift = std::pow (2.0f, c.formant * 0.5f);
@@ -155,7 +157,7 @@ public:
                 const float p = ctl.mode == 4 ? 0.5f : pnn[(size_t) v];
                 left += h * (1.0f - p); right += h * p;
             }
-            left = 0.95f * std::tanh (left); right = 0.95f * std::tanh (right);
+            left = softLimit (left); right = softLimit (right);
             return;
         }
         float rl, rr;
@@ -167,22 +169,27 @@ private:
     struct Level { float in = 0, out = 0, inF = 0, outF = 0, gain = 0.6f; };
     // Tom escolhido pelo usuario (0-11) ou, em "Auto", o tom que melhor encaixa nas notas cantadas
     int effectiveKey() const { return ctl.key < 12 ? ctl.key : autoKey; }
-    int effectiveScale() const { return (ctl.key >= 12 && autoMajor < 0) ? 8 : ctl.scale; }   // ouvindo o tom: cromatica
-    int effectiveScaleFor (const Controls& c) const { return (c.key >= 12 && autoMajor < 0) ? 8 : c.scale; }
+    int effectiveScale() const { return effectiveScaleFor (ctl); }
+    int effectiveScaleFor (const Controls& c) const
+    {
+        if (c.scale == 9) return autoMajor < 0 ? 8 : (autoIsMinor ? 1 : 0);          // Escala Auto: maior ou menor, conforme o que ouviu
+        return (c.key >= 12 && autoMajor < 0) ? 8 : c.scale;                          // ouvindo o tom: cromatica
+    }
 
     void updateAutoKey()
     {
-        if (ctl.key < 12) return;
+        if (ctl.key < 12 && ctl.scale != 9) return;                     // so trabalha quando Tom ou Escala estao em Auto
         static const float major[] = { 6.35f, 2.23f, 3.48f, 2.33f, 4.38f, 4.09f, 2.52f, 5.19f, 2.39f, 3.66f, 2.29f, 2.88f };
         static const float minor[] = { 6.33f, 2.68f, 3.52f, 5.38f, 2.60f, 3.53f, 2.54f, 4.75f, 3.98f, 2.69f, 3.34f, 3.17f };
         float total = 0.0f;
         for (float h : hist) total += h;
         if (total < 60.0f) return;                                      // ainda ouvindo
         const float mean = total / 12.0f;
-        float bestScore = -2.0f; int bestMajor = autoMajor;
+        float bestScore = -2.0f; int bestTonic = -1; bool bestMinor = false;
         for (int k = 0; k < 12; ++k)
             for (int isMinor = 0; isMinor < 2; ++isMinor)
             {
+                if (ctl.key < 12 && k != ctl.key) continue;             // Tom manual: so decide entre maior e menor
                 const float* prof = isMinor ? minor : major;
                 float xy = 0, xx = 0, yy = 0, my = 0;
                 for (int i = 0; i < 12; ++i) my += prof[i] / 12.0f;
@@ -192,14 +199,20 @@ private:
                     xy += x * y; xx += x * x; yy += y * y;
                 }
                 const float score = xy / std::sqrt (xx * yy + 1.0e-9f);
-                if (score > bestScore) { bestScore = score; bestMajor = isMinor ? (k + 3) % 12 : k; }   // menor vira a maior relativa
+                if (score > bestScore) { bestScore = score; bestTonic = k; bestMinor = isMinor != 0; }
             }
-        if (bestMajor == autoMajor) return;
-        if (autoMajor >= 0 && bestScore < autoScore + 0.03f) return;    // so troca de tom com folga
-        autoMajor = bestMajor; autoScore = bestScore;
-        const bool minorScale = ctl.scale == 1 || ctl.scale == 6 || ctl.scale == 7;
-        autoKey = minorScale ? (autoMajor + 9) % 12 : ctl.scale == 5 ? (autoMajor + 2) % 12 : autoMajor;
-        harmony.setKey (autoKey, ctl.scale);
+        if (bestTonic < 0) return;
+        const int bestMajor = bestMinor ? (bestTonic + 3) % 12 : bestTonic;      // menor vira a maior relativa
+        if (bestMajor == autoMajor && bestMinor == autoIsMinor) return;
+        if (autoMajor >= 0 && bestScore < autoScore + 0.03f) return;             // so troca de tom com folga
+        autoMajor = bestMajor; autoIsMinor = bestMinor; autoScore = bestScore;
+        if (ctl.scale == 9) autoKey = bestTonic;
+        else
+        {
+            const bool minorScale = ctl.scale == 1 || ctl.scale == 6 || ctl.scale == 7;
+            autoKey = minorScale ? (autoMajor + 9) % 12 : ctl.scale == 5 ? (autoMajor + 2) % 12 : autoMajor;
+        }
+        harmony.setKey (effectiveKey(), effectiveScale());
         dirty = true;
     }
 
@@ -268,8 +281,16 @@ private:
         robotCarrier.next (0.004f, 0.003f, 0.45f, cl, cr);                 // notas trocam rapido, como num teclado
         seed = seed * 1664525u + 1013904223u;
         const float noise = ((float) (seed >> 16) / 32768.0f - 1.0f) * 0.5f;
-        cl = cl * voicedMix + noise * (1.0f - voicedMix);
-        cr = cr * voicedMix + noise * (1.0f - voicedMix);
+        if (voicedMix > 0.9f)                                              // mede a potencia da portadora (com pre-enfase) so enquanto ha voz
+        {
+            const float fl = cl - 0.95f * lastCl;
+            sawPow += (sawPowInit ? 0.002f : 0.05f) * (fl * fl - sawPow); sawPowInit = true;
+        }
+        lastCl = cl;
+        const float noiseScale = std::sqrt (std::max (sawPow, 1.0e-4f) / 0.158f);   // 0,158 = potencia do ruido bruto com pre-enfase
+        const float noiseOut = noise * noiseScale;
+        cl = cl * voicedMix + noiseOut * (1.0f - voicedMix);
+        cr = cr * voicedMix + noiseOut * (1.0f - voicedMix);
 
         float l, r;
         if (ctl.robotType == 0)                                             // Talker: LPC, com consoantes limpas
@@ -330,6 +351,15 @@ private:
     }
 
     // Mantem o volume do efeito parecido com o da voz que entrou
+    // Limitador suave: abaixo de 0,7 nao mexe em nada (preserva a dinamica); acima, comprime devagar ate 0,95
+    static float softLimit (float x)
+    {
+        const float a = std::abs (x);
+        if (a < 0.7f) return x;
+        const float y = 0.7f + 0.25f * std::tanh ((a - 0.7f) / 0.25f);
+        return x < 0 ? -y : y;
+    }
+
     static float leveled (float voice, float out, Level& s)
     {
         s.in += 0.0004f * (voice * voice - s.in);
@@ -342,7 +372,7 @@ private:
             const float match = std::clamp (std::sqrt (s.in / (s.out + 1.0e-9f)), 0.05f, 4.0f);
             s.gain += (match < s.gain ? 0.02f : 0.001f) * (match - s.gain);   // desce rapido, sobe devagar
         }
-        return 0.95f * std::tanh (out * s.gain);
+        return softLimit (out * s.gain);
     }
 
     Harmonizer harmony;
@@ -371,6 +401,8 @@ private:
     float conf = 0.0f, clarity = 0.9f, clarityMin = 0.0f;
     std::array<float, 12> hist {};
     int autoKey = 0, autoMajor = -1, autoTick = 0, rawNote = -1;
+    bool autoIsMinor = false, sawPowInit = false;
+    float sawPow = 1.0f, lastCl = 0.0f;
     float autoScore = 0.0f;
     std::uint32_t seed = 1;
     Controls ctl, cur;

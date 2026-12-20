@@ -37,8 +37,10 @@ inline int chordNote (int sungNote, int root, int type, int n)
     return note;
 }
 
-inline float hzToMidi (float hz)   { return 69.0f + 12.0f * std::log2 (hz / 440.0f); }
-inline float midiToHz (float midi) { return 440.0f * std::pow (2.0f, (midi - 69.0f) / 12.0f); }
+// Referencia de afinacao (La 4). E reajustada no inicio de cada bloco de audio, entao varias instancias nao se misturam.
+inline thread_local float gRefA4 = 440.0f;
+inline float hzToMidi (float hz)   { return 69.0f + 12.0f * std::log2 (hz / gRefA4); }
+inline float midiToHz (float midi) { return gRefA4 * std::pow (2.0f, (midi - 69.0f) / 12.0f); }
 
 // Posicoes do seletor de intervalo, contadas em graus da escala (100 = uma oitava)
 constexpr int kNumIntervals = 13;

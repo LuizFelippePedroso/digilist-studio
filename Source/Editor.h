@@ -69,8 +69,16 @@ public:
         presetBox.setSelectedId (processor.getCurrentProgram() + 1, juce::dontSendNotification);
         presetBox.onChange = [this] { processor.setCurrentProgram (presetBox.getSelectedId() - 1); };
         addAndMakeVisible (presetBox);
+        for (int k = 0; k < 2; ++k)                                    // referencia (Hz) e ajuste fino (cents)
+        {
+            auto& s = sliders[20 + k];
+            s.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+            s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 46, 18);
+            addAndMakeVisible (s);
+            extraLinks[k] = std::make_unique<APVTS::SliderAttachment> (p.params, k == 0 ? "ref" : "cents", s);
+        }
         selectVoice (0);
-        setSize (920, 690);
+        setSize (920, 770);
         startTimerHz (20);
     }
     ~DigiListEditor() override { setLookAndFeel (nullptr); }
@@ -79,15 +87,15 @@ public:
     {
         g.fillAll (juce::Colour (0xff0b0c0e));
         g.setGradientFill ({ juce::Colour (0xff3a3d42), 0, 0, juce::Colour (0xff222427), 0, 400, false });
-        g.fillRect (32, 8, 856, 674);
+        g.fillRect (32, 8, 856, 754);
         g.setColour (juce::Colours::white.withAlpha (0.025f));          // metal escovado
         for (int y = 10; y < 392; y += 3) g.drawHorizontalLine (y, 32.0f, 888.0f);
         for (int x : { 4, 890 })
         {
             g.setColour (juce::Colour (0xff1b1c1f));
-            g.fillRect (x, 8, 26, 674);
+            g.fillRect (x, 8, 26, 754);
             g.setColour (juce::Colours::black);
-            for (int y : { 28, 160, 320, 450, 620 }) g.fillRoundedRectangle ((float) x + 5, (float) y, 16, 11, 5);
+            for (int y : { 28, 160, 320, 450, 620, 720 }) g.fillRoundedRectangle ((float) x + 5, (float) y, 16, 11, 5);
         }
         g.setColour (juce::Colour (0xff00a6b8));
         g.fillRect (48, 70, 824, 3);
@@ -102,7 +110,7 @@ public:
         g.fillRect (152, 102, 250, 118);
         const int n = processor.note;
         const juce::String lines[] = { boxes[0].getText().toUpperCase() + " / " + boxes[1].getText(),
-                                       "KEY: " + (boxes[2].getSelectedId() == 13 ? (processor.autoKeyShown < 0 ? juce::String ("Auto...") : juce::String ("Auto ") + keyNames[processor.autoKeyShown]) : boxes[2].getText()) + " " + boxes[3].getText(),
+                                       "KEY: " + (boxes[2].getSelectedId() == 13 ? (processor.autoKeyShown < 0 ? juce::String ("Auto...") : juce::String ("Auto ") + keyNames[processor.autoKeyShown]) : boxes[2].getText()) + " " + (boxes[3].getSelectedId() == 10 ? (processor.autoMinorShown < 0 ? juce::String ("Auto...") : processor.autoMinorShown == 1 ? juce::String ("Minor") : juce::String ("Major")) : boxes[3].getText()),
                                        "NOTE: " + (n < 0 ? juce::String ("--") : juce::MidiMessage::getMidiNoteName (n, true, true, 4)) };
         g.setColour (juce::Colour (0xff17240a));
         g.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 19.0f, juce::Font::bold)));
@@ -128,6 +136,11 @@ public:
         text (g, "ACORDE", 590, 508, 150, 14, 10, juce::Colours::silver);
         const char* voiceLabels[] = { "NIVEL", "PAN", "GENDER", "DETUNE", "VIBRATO", "TIMING" };
         for (int k = 0; k < 6; ++k) text (g, voiceLabels[k], sliders[14 + k].getX(), sliders[14 + k].getY() - 18, 100, 16, 12, juce::Colours::white);
+        g.setColour (juce::Colour (0xff141518));                       // afinacao: referencia e cents
+        g.fillRoundedRectangle (48.0f, 684.0f, 824.0f, 70.0f, 6.0f);
+        text (g, "AFINACAO", 56, 688, 120, 14, 11, juce::Colours::silver);
+        text (g, "REFERENCIA (La 4, Hz)", 150, 690, 170, 14, 10, juce::Colours::silver);
+        text (g, "AJUSTE FINO (cents)", 400, 690, 170, 14, 10, juce::Colours::silver);
         text (g, "MOTOR DO ROBO", 660, 14, 110, 16, 10, juce::Colours::silver);
         text (g, "BENDING", 780, 14, 90, 16, 10, juce::Colours::silver);
         g.setColour (processor.note >= 0 ? juce::Colour (0xff66ff66) : juce::Colour (0xff1c3a1c));    // LED Lock: nota reconhecida
@@ -165,6 +178,8 @@ public:
         boxes[11].setBounds (590, 526, 150, 26);
         for (int k = 0; k < 6; ++k) sliders[14 + k].setBounds (60 + k * 134, 582, 100, 90);
         sliders[13].setBounds (370, 254, 68, 92);
+        sliders[20].setBounds (200, 704, 70, 46);
+        sliders[21].setBounds (450, 704, 70, 46);
     }
 
 private:
@@ -204,6 +219,7 @@ private:
     }
 
     const char* keyNames[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    std::unique_ptr<APVTS::SliderAttachment> extraLinks[2];
     juce::ComboBox presetBox;
     juce::TextButton voiceBtn[4];
     std::unique_ptr<APVTS::SliderAttachment> voiceLinks[6];
@@ -211,7 +227,7 @@ private:
     RackLook look;
     DigiListProcessor& processor;
     juce::ComboBox boxes[12];
-    juce::Slider sliders[20];
+    juce::Slider sliders[22];
     juce::TextButton power;
     std::unique_ptr<APVTS::ComboBoxAttachment> boxLinks[12];
     std::unique_ptr<APVTS::SliderAttachment> sliderLinks[14];

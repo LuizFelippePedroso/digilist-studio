@@ -19,7 +19,7 @@ static APVTS::ParameterLayout createLayout()
     choice ("voices", "Vozes", { "Solo", "Dupla", "Trio", "Quarteto" }, 0);
     choice ("key", "Tom", { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B", "Auto" }, 12);
     choice ("scale", "Escala", { "Major", "Minor", "Whole Tone", "Diminished", "Blues",
-                                 "Dorian", "Harmonic Minor", "Melodic Minor", "Chromatic" }, 0);
+                                 "Dorian", "Harmonic Minor", "Melodic Minor", "Chromatic", "Auto (maior/menor)" }, 9);
     knob ("tone", "Brilho", 80.0f);
     knob ("clarity", "Clareza", 50.0f);
     knob ("dry", "Voz limpa", 0.0f);
@@ -47,6 +47,8 @@ static APVTS::ParameterLayout createLayout()
             add ("detune", "Detune", -50, 50, det[v]); add ("vib", "Vibrato", 0, 100, 0);       add ("timing", "Timing", 0, 80, tim[v]);
         }
     }
+    knob ("ref", "Referencia (Hz)", 440.0f, 400.0f, 480.0f);
+    knob ("cents", "Ajuste fino (cents)", 0.0f, -100.0f, 100.0f);
     knob ("in", "Input Level", 50.0f);
     knob ("out", "Output Level", 50.0f);
     choice ("power", "Power", { "Off", "On" }, 1);
@@ -102,7 +104,7 @@ public:
           params (*this, nullptr, "params", createLayout())
     {
         const char* ids[] = { "mode", "voices", "key", "scale", "tone", "clarity", "dry", "fx", "retune", "humanize",
-                              "transpose", "robot", "formant", "in", "out", "power", "i1", "i2", "i3", "i4", "porta", "scoop", "rtype", "bend", "flex", "htype", "ctype" };
+                              "transpose", "robot", "formant", "in", "out", "power", "i1", "i2", "i3", "i4", "porta", "scoop", "rtype", "bend", "flex", "htype", "ctype", "ref", "cents" };
         for (int i = 0; i < kCount; ++i) raw[i] = params.getRawParameterValue (ids[i]);   // buscados uma vez so
         const char* names[] = { "level", "pan", "gender", "detune", "vib", "timing" };
         for (int v = 0; v < 4; ++v)
@@ -132,6 +134,7 @@ public:
     void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
     {
         juce::ScopedNoDenormals noDenormals;
+        digi::gRefA4 = value (kRef);                                    // referencia de afinacao desta instancia
         for (const auto meta : midi)                     // MIDI primeiro: as teclas valem ja neste bloco
         {
             const auto m = meta.getMessage();
@@ -150,6 +153,7 @@ public:
         c.transpose = value (kTranspose);   c.robot = value (kRobot) * 0.01f;
         c.formant = value (kFormant) * 0.01f;
         for (int i = 0; i < 4; ++i) c.interval[(size_t) i] = (int) value (kInt1 + i);
+        c.cents = value (kCents);
         c.portamento = value (kPorta);  c.scoop = value (kScoop);
         c.robotType = (int) value (kRType);  c.stepped = value (kBend) > 0.5f;
         c.flex = value (kFlex) * 0.01f;  c.harmType = (int) value (kHType);  c.chordType = (int) value (kCType);
@@ -197,7 +201,7 @@ public:
             outPeak = std::max (outPeak, std::abs (buffer.getSample (0, i)));
         }
         note = engine.getNote();
-        autoKeyShown = engine.getAutoKey();
+        autoKeyShown = engine.getAutoKey();  autoMinorShown = engine.getAutoMinor();
         inLevel = inPeak; outLevel = outPeak;
     }
     using AudioProcessor::processBlock;
@@ -234,12 +238,12 @@ public:
     }
 
     APVTS params;
-    std::atomic<int> note { -1 }, autoKeyShown { -1 };
+    std::atomic<int> note { -1 }, autoKeyShown { -1 }, autoMinorShown { -1 };
     std::atomic<float> inLevel { 0.0f }, outLevel { 0.0f };
 
 private:
     enum { kMode, kVoices, kKey, kScale, kTone, kClarity, kDry, kFx, kRetune, kHumanize, kTranspose,
-           kRobot, kFormant, kIn, kOut, kPower, kInt1, kInt2, kInt3, kInt4, kPorta, kScoop, kRType, kBend, kFlex, kHType, kCType, kCount };
+           kRobot, kFormant, kIn, kOut, kPower, kInt1, kInt2, kInt3, kInt4, kPorta, kScoop, kRType, kBend, kFlex, kHType, kCType, kRef, kCents, kCount };
     float value (int id) const { return raw[id]->load(); }
 
     digi::Engine engine;
