@@ -185,26 +185,33 @@ private:
         for (float h : hist) total += h;
         if (total < 60.0f) return;                                      // ainda ouvindo
         const float mean = total / 12.0f;
+        // Primeiro decide pelo CONJUNTO DE NOTAS (quantas notas cantadas cabem na escala); o perfil de tonalidade so desempata maior/menor
+        auto coverage = [&] (int majorKey) { float s = 0; for (int d : { 0, 2, 4, 5, 7, 9, 11 }) s += hist[(size_t) ((majorKey + d) % 12)]; return s / total; };
+        auto correlation = [&] (const float* prof, int tonic)
+        {
+            float xy = 0, xx = 0, yy = 0, my = 0;
+            for (int i = 0; i < 12; ++i) my += prof[i] / 12.0f;
+            for (int i = 0; i < 12; ++i) { const float x = hist[(size_t) ((i + tonic) % 12)] - mean, y = prof[i] - my; xy += x * y; xx += x * x; yy += y * y; }
+            return xy / std::sqrt (xx * yy + 1.0e-9f);
+        };
         float bestScore = -2.0f; int bestTonic = -1; bool bestMinor = false;
         for (int k = 0; k < 12; ++k)
             for (int isMinor = 0; isMinor < 2; ++isMinor)
             {
                 if (ctl.key < 12 && k != ctl.key) continue;             // Tom manual: so decide entre maior e menor
-                const float* prof = isMinor ? minor : major;
-                float xy = 0, xx = 0, yy = 0, my = 0;
-                for (int i = 0; i < 12; ++i) my += prof[i] / 12.0f;
-                for (int i = 0; i < 12; ++i)
-                {
-                    const float x = hist[(size_t) ((i + k) % 12)] - mean, y = prof[i] - my;
-                    xy += x * y; xx += x * x; yy += y * y;
-                }
-                const float score = xy / std::sqrt (xx * yy + 1.0e-9f);
+                const int majorKey = isMinor ? (k + 3) % 12 : k;
+                const float score = coverage (majorKey) + 0.12f * correlation (isMinor ? minor : major, k);
                 if (score > bestScore) { bestScore = score; bestTonic = k; bestMinor = isMinor != 0; }
             }
         if (bestTonic < 0) return;
         const int bestMajor = bestMinor ? (bestTonic + 3) % 12 : bestTonic;      // menor vira a maior relativa
         if (bestMajor == autoMajor && bestMinor == autoIsMinor) return;
-        if (autoMajor >= 0 && bestScore < autoScore + 0.03f) return;             // so troca de tom com folga
+        if (autoMajor >= 0)                                                      // so troca de tom com folga, comparando com a pontuacao ATUAL do tom em uso
+        {
+            const int curTonic = autoIsMinor ? (autoMajor + 9) % 12 : autoMajor;
+            const float current = coverage (autoMajor) + 0.12f * correlation (autoIsMinor ? minor : major, curTonic);
+            if (bestScore < current + 0.04f) return;
+        }
         autoMajor = bestMajor; autoIsMinor = bestMinor; autoScore = bestScore;
         if (ctl.scale == 9) autoKey = bestTonic;
         else
@@ -295,11 +302,15 @@ private:
         float l, r;
         if (ctl.robotType == 0)                                             // Talker: LPC, com consoantes limpas
         {
-            lpc.push (voice);
+            lpc.push (audio[(size_t) ((pos + lpcAhead) % latency)]);   // o LPC enxerga a voz um pouco adiantada: a saida fica alinhada com a latencia informada
             const float duck = 1.0f - 0.85f * lpc.sibilance();
             l = lpc.synth (cl, 0) * duck; r = lpc.synth (cr, 1) * duck;
         }
-        else { l = robotVocoder[0].process (voice, cl); r = robotVocoder[1].process (voice, cr); }
+        else
+        {
+            const float ahead = audio[(size_t) ((pos + bandAhead) % latency)];   // os filtros do vocoder atrasam: alimenta mais cedo
+            l = robotVocoder[0].process (ahead, cl); r = robotVocoder[1].process (ahead, cr);
+        }
         const float fc = 1500.0f * std::pow (5.0f, cur.tone);               // Brilho: 1,5 kHz a 7,5 kHz
         const float k = 1.0f - std::exp (-6.2831853f * fc / rate);
         lpL += k * (l - lpL); lpR += k * (r - lpR);
@@ -411,5 +422,6 @@ private:
     float rate = 44100, hp1 = 0, hp2 = 0, last1 = 0, last2 = 0;
     Level levL, levR, levD;
     int latency = 1, pos = 0, note = -1, held = 60;
+    int lpcAhead = 720, bandAhead = 550;
 };
 }
