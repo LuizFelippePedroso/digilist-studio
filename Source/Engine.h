@@ -4,6 +4,7 @@
 #include "Vocoder.h"
 #include "Lpc.h"
 #include "Saturator.h"
+#include "Fx.h"
 
 namespace digi
 {
@@ -16,6 +17,7 @@ struct Controls { int mode = 0, voices = 2, key = 0, scale = 0; float tone = 0.7
                   int harmType = 0, chordType = 0;         // Harmony: Scalic / Chromatic / Chordal; tipo do acorde
                   float flex = 0.0f;                       // Flex-Tune
                   float drive = 0.0f, excite = 0.0f;       // saturacao e harmonicos
+                  float nasal = 0.0f, squash = 0.0f, delay = 0.0f, verb = 0.0f;
                   std::array<VoiceCtl, 4> vc {};
                   std::array<int, 4> interval { 6, 8, 4, 0 }; };
 
@@ -29,6 +31,7 @@ public:
         talker.prepare (rate); talkCarrier.prepare (rate);
         for (auto& s : sat) s.prepare (rate);
         harmLp = {};
+        vocalFx.prepare (rate); gateLevel = 0.0f;
         gateAmp = gateEnv = hpPrev = hpIn = 0.0f; gateOpen = false; lastFormant = -1.0f;
         dec = std::max (1, (int) std::lround (newRate / 11025.0));
         light.prepare (newRate / dec, (int) (newRate / dec / 75.0));
@@ -86,7 +89,7 @@ public:
         harmony.setChord (effectiveKey(), c.chordType);
         harmony.setFlex (c.flex);
         harmony.setNatural (c.mode == 4);
-        harmony.setCorrectionFormant (c.mode == 3 ? std::pow (2.0f, c.formant * 0.5f) : 1.0f);
+        harmony.setCorrectionFormant (c.mode == 3 || c.mode == 1 ? std::pow (2.0f, c.formant * 0.5f) : 1.0f);
         for (int v = 0; v < 4; ++v) harmony.setMidiNote (v, midiDrives ? keys[(size_t) v] : -1);
         const int voicesOn = c.mode == 3 ? 0 : c.mode == 4 ? 1 : c.voices - 1;    // Pitch: sem vozes; Formant: 1
         for (int v = 0; v < 4; ++v)
@@ -119,7 +122,9 @@ public:
         const float k = 0.002f;                          // botoes suavizados: sem estalos
         cur.fx += k * (ctl.fx - cur.fx);  cur.dry += k * (ctl.dry - cur.dry);  cur.tone += k * (ctl.tone - cur.tone);
         cur.clarity += k * (ctl.clarity - cur.clarity);
-        cur.drive += k * (ctl.drive - cur.drive);  cur.excite += k * (ctl.excite - cur.excite);  cur.robot += k * (ctl.robot - cur.robot);
+        cur.drive += k * (ctl.drive - cur.drive);  cur.excite += k * (ctl.excite - cur.excite);
+        cur.nasal += k * (ctl.nasal - cur.nasal);  cur.squash += k * (ctl.squash - cur.squash);
+        cur.delay += k * (ctl.delay - cur.delay);  cur.verb += k * (ctl.verb - cur.verb);  cur.robot += k * (ctl.robot - cur.robot);
         Harmonizer::Frame f;
         if (ctl.mode >= 1) f = harmony.process (x);
         else track (x);
@@ -157,7 +162,7 @@ public:
             if      (ctl.mode == 1)                                                                   // DIGITAL: meio humano, meio robo
             {
                 const float a = 1.5707963f * cur.robot;                                               // botao Robo: 0 humano, 100 maquina
-                lead = (midiDrives ? 0.0f : 0.85f * std::cos (a) * tuned) + 0.85f * std::sin (a) * talkLayer (voice);
+                lead = (midiDrives ? 0.0f : 0.85f * std::cos (a) * tuned) + 0.85f * std::sin (a) * talkLayer (voice, f.corrected);
             }
             else if (ctl.mode == 2) lead = 0.85f * voice;                                              // HARMONY
             else if (ctl.mode == 3) lead = tuned;                                                      // PITCH
@@ -181,7 +186,11 @@ public:
         }
         float rl, rr;
         robot (voice, rl, rr);                                  // ROBO: vocoder multibanda
-        left = rl * cur.fx * conf; right = rr * cur.fx * conf;
+        // cortes ritmicos secos: o robo abre e fecha junto com as silabas
+        const float mag = std::abs (voice);
+        gateLevel += (mag > gateLevel ? 0.02f : 0.002f) * (mag - gateLevel);
+        const float cut = std::clamp ((gateLevel - 0.004f) / 0.012f, 0.0f, 1.0f);
+        left = rl * cur.fx * conf * cut; right = rr * cur.fx * conf * cut;
         finish (clean, left, right);
     }
 
@@ -341,15 +350,20 @@ private:
     }
 
     // DIGITAL: a parte "maquina" e a sua propria boca (LPC) cantando numa portadora em unissono, na nota afinada
-    float talkLayer (float voice)
+    float talkLayer (float voice, float shifted)
     {
         const int n = note >= 0 ? note : held;
         if (note >= 0) held = note;
         talkCarrier.setNote (0, midiToHz ((float) n + ctl.transpose + ctl.cents * 0.01f));
-        talkCarrier.setCount (1);
+        // polifonico: acompanha o botao Vozes (nota, terca e quinta da escala)
+        const int chord = std::min (3, ctl.voices);
+        for (int v = 1; v < chord; ++v)
+            talkCarrier.setNote (v, midiToHz ((float) harmonyNote (n, effectiveKey(), effectiveScale(), 2 * v) + ctl.transpose + ctl.cents * 0.01f));
+        talkCarrier.setCount (chord);
         float cl, cr;
-        talkCarrier.next (0.004f, 0.004f, 0.12f, cl, cr);
-        talker.push (audio[(size_t) ((pos + lpcAhead) % latency)]);
+        talkCarrier.next (0.0012f, 0.004f, 0.12f, cl, cr);                // desliza suave entre as notas
+        // com Formant ligado, o robo "fala" com a boca ja transformada
+        talker.push (std::abs (ctl.formant) > 0.01f ? shifted : audio[(size_t) ((pos + lpcAhead) % latency)]);
         const float y = talker.synth (0.5f * (cl + cr), 0) * (1.0f - 0.85f * talker.sibilance());
         const float fc = 2500.0f * std::pow (3.5f, cur.tone);
         dlp += (1.0f - std::exp (-6.2831853f * fc / rate)) * (y - dlp);
@@ -359,8 +373,10 @@ private:
     // Saturacao e harmonicos no efeito; a voz limpa entra depois, sem cor
     void finish (float clean, float& left, float& right)
     {
-        left  = softLimit (clean + sat[0].process (left,  cur.drive, cur.excite));
-        right = softLimit (clean + sat[1].process (right, cur.drive, cur.excite));
+        left  = sat[0].process (left,  cur.drive, cur.excite);
+        right = sat[1].process (right, cur.drive, cur.excite);
+        vocalFx.process (left, right, cur.nasal, cur.squash, cur.delay, cur.verb);
+        left = softLimit (clean + left); right = softLimit (clean + right);
     }
 
     // Entrada: filtro de graves (~90 Hz) e portao de ruido, so para detectar e processar (a voz limpa e a original)
@@ -415,6 +431,8 @@ private:
     LpcVocoder lpc, talker;
     std::array<Saturator, 2> sat;
     std::array<float, 2> harmLp {};
+    VocalFx vocalFx;
+    float gateLevel = 0.0f;
     float gateAmp = 0, gateEnv = 0, hpPrev = 0, hpIn = 0, lastFormant = -1.0f;
     bool gateOpen = false, midiDrives = false;
     std::array<float, 4> lvl { 0.7f, 0.7f, 0.7f, 0.7f }, pnn { 0.5f, 0.5f, 0.5f, 0.5f };
