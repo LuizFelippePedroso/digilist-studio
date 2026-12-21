@@ -15,6 +15,8 @@ public:
     void prepare (float newRate)
     {
         rate = newRate;
+        auto rc = [this] (float c) { return 1.0f - std::pow (1.0f - c, 44100.0f / rate); };   // mesma velocidade em qualquer taxa
+        aSmooth = rc (0.01f); aEnergy = rc (0.004f);
         order = std::clamp ((int) std::lround (rate / 1400.0f), 24, kMax);
         window.assign ((size_t) std::min (2048, (int) (rate * 0.021f)), 0.0f);
         hop = std::max (64, (int) (rate / 170.0f));
@@ -31,17 +33,17 @@ public:
         window[(size_t) wpos] = x;
         wpos = (wpos + 1) % (int) window.size();
         if (++count >= hop) { count = 0; analyse(); }
-        gain += 0.01f * (gainTarget - gain);
-        for (int i = 0; i < order; ++i) k[(size_t) i] += 0.01f * (target[(size_t) i] - k[(size_t) i]);
+        gain += aSmooth * (gainTarget - gain);
+        for (int i = 0; i < order; ++i) k[(size_t) i] += aSmooth * (target[(size_t) i] - k[(size_t) i]);
 
         // Sibilancia: energia acima de ~4,5 kHz em relacao ao resto
         const float c = 1.0f - std::exp (-6.2831853f * 4500.0f / rate);
         lp += c * (x - lp);
         const float hf = x - lp;
-        hfE += 0.004f * (hf * hf - hfE);
-        lfE += 0.004f * (lp * lp - lfE);
+        hfE += aEnergy * (hf * hf - hfE);
+        lfE += aEnergy * (lp * lp - lfE);
         const float ratio = hfE / (hfE + lfE + 1.0e-9f);
-        sib += 0.01f * (std::clamp ((ratio - 0.35f) * 4.0f, 0.0f, 1.0f) - sib);
+        sib += aSmooth * (std::clamp ((ratio - 0.35f) * 4.0f, 0.0f, 1.0f) - sib);
     }
 
     float sibilance() const { return sib; }
@@ -109,6 +111,7 @@ private:
     std::array<std::array<float, kMax + 1>, 2> state {};
     std::array<float, 2> power { 0.3f, 0.3f }, lastCarrier {};
     float rate = 44100, gain = 0, gainTarget = 0, lfE = 0, hfE = 0, sib = 0, lp = 0;
+    float aSmooth = 0.01f, aEnergy = 0.004f;
     int order = 32, wpos = 0, count = 0, hop = 256;
 };
 }

@@ -32,6 +32,9 @@ public:
         harmony.prepare (newRate);
         latency = harmony.getLatency();
         audio.assign ((size_t) latency, 0.0f);
+        aVoiced = 1.0f - std::pow (1.0f - 0.004f, 44100.0f / rate);                    // mesma velocidade em qualquer taxa
+        lpcAhead  = std::clamp ((int) std::lround (rate * 0.0163f), 1, latency - 1);   // antecipacao medida em tempo, nao em amostras
+        bandAhead = std::clamp ((int) std::lround (rate * 0.0125f), 1, latency - 1);
         notes.assign ((size_t) latency, -1);
         pos = 0;
         note = tracked = -1;
@@ -282,7 +285,7 @@ private:
             robotCarrier.setCount (voices);
         }
         hang = voicedNow ? (int) (rate * 0.12f) : std::max (0, hang - 1);
-        voicedMix += 0.004f * ((hang > 0 || played > 0 ? 1.0f : 0.0f) - voicedMix);
+        voicedMix += aVoiced * ((hang > 0 || played > 0 ? 1.0f : 0.0f) - voicedMix);
 
         float cl, cr;
         robotCarrier.next (0.004f, 0.003f, 0.45f, cl, cr);                 // notas trocam rapido, como num teclado
@@ -422,6 +425,7 @@ private:
     float rate = 44100, hp1 = 0, hp2 = 0, last1 = 0, last2 = 0;
     Level levL, levR, levD;
     int latency = 1, pos = 0, note = -1, held = 60;
-    int lpcAhead = 720, bandAhead = 550;
+    float aVoiced = 0.004f;
+    int lpcAhead = 720, bandAhead = 550;               // calculados em prepare(): 16,3 ms e 12,5 ms, em qualquer taxa de amostragem
 };
 }
