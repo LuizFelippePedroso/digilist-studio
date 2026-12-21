@@ -69,13 +69,13 @@ public:
         presetBox.setSelectedId (processor.getCurrentProgram() + 1, juce::dontSendNotification);
         presetBox.onChange = [this] { processor.setCurrentProgram (presetBox.getSelectedId() - 1); };
         addAndMakeVisible (presetBox);
-        for (int k = 0; k < 2; ++k)                                    // referencia (Hz) e ajuste fino (cents)
+        for (int k = 0; k < 4; ++k)                                    // referencia, cents, saturacao e harmonicos
         {
             auto& s = sliders[20 + k];
             s.setSliderStyle (juce::Slider::RotaryVerticalDrag);
             s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 46, 18);
             addAndMakeVisible (s);
-            extraLinks[k] = std::make_unique<APVTS::SliderAttachment> (p.params, k == 0 ? "ref" : "cents", s);
+            extraLinks[k] = std::make_unique<APVTS::SliderAttachment> (p.params, extraIds[k], s);
         }
         selectVoice (0);
         setSize (920, 770);
@@ -141,6 +141,8 @@ public:
         text (g, "AFINACAO", 56, 688, 120, 14, 11, juce::Colours::silver);
         text (g, "REFERENCIA (La 4, Hz)", 150, 690, 170, 14, 10, juce::Colours::silver);
         text (g, "AJUSTE FINO (cents)", 400, 690, 170, 14, 10, juce::Colours::silver);
+        text (g, "SATURACAO", 620, 690, 110, 14, 10, juce::Colours::silver);
+        text (g, "HARMONICOS", 750, 690, 110, 14, 10, juce::Colours::silver);
         text (g, "MOTOR DO ROBO", 660, 14, 110, 16, 10, juce::Colours::silver);
         text (g, "BENDING", 780, 14, 90, 16, 10, juce::Colours::silver);
         g.setColour (processor.note >= 0 ? juce::Colour (0xff66ff66) : juce::Colour (0xff1c3a1c));    // LED Lock: nota reconhecida
@@ -180,6 +182,8 @@ public:
         sliders[13].setBounds (370, 254, 68, 92);
         sliders[20].setBounds (200, 704, 70, 46);
         sliders[21].setBounds (450, 704, 70, 46);
+        sliders[22].setBounds (640, 704, 70, 46);
+        sliders[23].setBounds (770, 704, 70, 46);
     }
 
 private:
@@ -218,8 +222,9 @@ private:
         for (int i = 0; i < 4; ++i) voiceBtn[i].setToggleState (i == v, juce::dontSendNotification);
     }
 
+    const char* extraIds[4] = { "ref", "cents", "drive", "excite" };
     const char* keyNames[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
-    std::unique_ptr<APVTS::SliderAttachment> extraLinks[2];
+    std::unique_ptr<APVTS::SliderAttachment> extraLinks[4];
     juce::ComboBox presetBox;
     juce::TextButton voiceBtn[4];
     std::unique_ptr<APVTS::SliderAttachment> voiceLinks[6];
@@ -227,7 +232,7 @@ private:
     RackLook look;
     DigiListProcessor& processor;
     juce::ComboBox boxes[12];
-    juce::Slider sliders[22];
+    juce::Slider sliders[24];
     juce::TextButton power;
     std::unique_ptr<APVTS::ComboBoxAttachment> boxLinks[12];
     std::unique_ptr<APVTS::SliderAttachment> sliderLinks[14];

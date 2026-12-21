@@ -65,11 +65,13 @@ public:
         time = 0; lastMark = holdMark = 0; markIndex = 0; counter = 0;
         period = (float) maxPeriod / 2.0f;
         gain = 0.0f; correction = 0.0f;
-        voiced = false; sungNote = -1;
+        voiced = false; sungNote = snapped = -1;
     }
 
     int getLatency() const         { return latency; }
     int getSungNote() const        { return voiced ? sungNote : -1; }
+    int getSnappedNote() const     { return voiced ? snapped : -1; }      // nota da escala que esta sendo afinada
+    void setNatural (bool n)       { natural = n; }                       // modo Formant: nao puxa a altura
     float getSungMidi() const      { return voiced ? lastMidi : -1.0f; }
     int getVoiceNote (int v) const { return voiced ? shifters[(size_t) v].note : -1; }
 
@@ -274,15 +276,40 @@ private:
         voiced = true;
         holdMark = lastMark;
 
+        // Nota de destino: a nota da ESCALA mais proxima da altura real (nao do semitom arredondado), com histerese
+        int best = -1;
+        for (int k = (int) midi - 3; k <= (int) midi + 4; ++k)
+            if (harmonyNote (k, key, scale, 0) == k && (best < 0 || std::abs (midi - (float) k) < std::abs (midi - (float) best)))
+                best = k;
+        const bool stale = newPhrase || snapped < 0 || harmonyNote (snapped, key, scale, 0) != snapped;
+        if (stale || std::abs (midi - (float) best) < std::abs (midi - (float) snapped) - 0.3f)
+        {
+            newNote = newNote || best != snapped;
+            snapped = best;
+        }
+
+        // Correcao: leva a sua voz ate a nota da escala, na velocidade escolhida
+        float deviation = (float) snapped - midi;
+        const float zone = 0.5f * flex;                 // Flex-Tune: perto da nota, corrige menos e preserva o vibrato
+        if (zone > 0.0f) { const float a = std::min (1.0f, std::abs (deviation) / zone); deviation *= a * a * (3.0f - 2.0f * a); }
+        deviation = std::clamp (deviation, -2.0f, 2.0f);   // nunca corrige mais que 2 semitons: erro de deteccao nao vira nota absurda
+        const float wanted = deviation * (1.0f - 0.7f * humanize) + transposeSemi;
+        const float tau = 0.001f + 0.3f * (1.0f - speed) * (1.0f - speed);
+        cents = -100.0f * wanted;
+        correction += (1.0f - std::exp (-(float) hop / ((float) sampleRate * tau))) * (wanted - correction);
+        shifters[kVoices].target = std::pow (2.0f, correction / 12.0f);
+        // As harmonias acompanham o que sobra de desafinacao DEPOIS da correcao, nao o da voz crua
+        const float residual = natural ? midi - (float) snapped : midi + correction - transposeSemi - (float) snapped;
+
         for (size_t v = 0; v < (size_t) kVoices; ++v)
         {
             auto& s = shifters[v];
             if (newNote) startNote (s, newPhrase);
 
             int wantedNote = -1;
-            if      (mode == Mode::scalic)    wantedNote = harmonyNote (sungNote, key, scale, kIntervalSteps[s.set.interval]);
-            else if (mode == Mode::chromatic) wantedNote = sungNote + s.set.semitones;
-            else if (mode == Mode::chordal)   wantedNote = chordNote (sungNote, chordRoot, chordType, s.set.chordStep);
+            if      (mode == Mode::scalic)    wantedNote = harmonyNote (snapped, key, scale, kIntervalSteps[s.set.interval]);
+            else if (mode == Mode::chromatic) wantedNote = snapped + s.set.semitones;
+            else if (mode == Mode::chordal)   wantedNote = chordNote (snapped, chordRoot, chordType, s.set.chordStep);
             else if (mode == Mode::vocoder)   wantedNote = midiNotes[v];
 
             if (wantedNote < 0) { s.note = -1; continue; }   // a cauda mantem a ultima altura
@@ -293,20 +320,9 @@ private:
             s.glide += a * ((float) wantedNote - s.glide);
             s.note = wantedNote;
             // Smooth: a voz mantem o intervalo e acompanha vibrato e deslizes do cantor
-            const float pitch = (smooth && mode != Mode::vocoder) ? s.glide + (midi - (float) sungNote) : s.glide;
+            const float pitch = (smooth && mode != Mode::vocoder) ? s.glide + residual : s.glide;
             s.target = std::clamp (midiToHz (pitch) * p / (float) sampleRate, 0.25f, 4.0f);
         }
-
-        // Correcao: leva a sua voz ate a nota da escala, na velocidade escolhida
-        float deviation = (float) harmonyNote (sungNote, key, scale, 0) - midi;
-        const float zone = 0.5f * flex;                 // Flex-Tune: perto da nota, corrige menos e preserva o vibrato
-        if (zone > 0.0f) { const float a = std::min (1.0f, std::abs (deviation) / zone); deviation *= a * a * (3.0f - 2.0f * a); }
-        deviation = std::clamp (deviation, -2.0f, 2.0f);   // nunca corrige mais que 2 semitons: erro de deteccao nao vira nota absurda
-        const float wanted = deviation * (1.0f - 0.7f * humanize) + transposeSemi;
-        const float tau = 0.001f + 0.3f * (1.0f - speed) * (1.0f - speed);
-        cents = -100.0f * wanted;
-        correction += (1.0f - std::exp (-(float) hop / ((float) sampleRate * tau))) * (wanted - correction);
-        shifters[kVoices].target = std::pow (2.0f, correction / 12.0f);
     }
 
     // Marca o pico de cada ciclo da voz
@@ -357,7 +373,8 @@ private:
     double sampleRate = 44100.0;
     long long time = 0, lastMark = 0, holdMark = 0;
     int maxPeriod = 551, latency = 1240, hop = 256, counter = 0, markIndex = 0;
-    int key = 0, scale = 0, sungNote = -1;
+    int key = 0, scale = 0, sungNote = -1, snapped = -1;
+    bool natural = false;
     int dec = 1;
     float correctionFormant = 1.0f, humanize = 0.0f, transposeSemi = 0.0f, flex = 0.0f;
     float cents = 0.0f, period = 256.0f, gain = 0.0f, correction = 0.0f, speed = 0.5f;

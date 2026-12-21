@@ -49,6 +49,8 @@ static APVTS::ParameterLayout createLayout()
     }
     knob ("ref", "Referencia (Hz)", 440.0f, 400.0f, 480.0f);
     knob ("cents", "Ajuste fino (cents)", 0.0f, -100.0f, 100.0f);
+    knob ("drive", "Saturacao", 20.0f);
+    knob ("excite", "Harmonicos", 15.0f);
     knob ("in", "Input Level", 50.0f);
     knob ("out", "Output Level", 50.0f);
     choice ("power", "Power", { "Off", "On" }, 1);
@@ -67,7 +69,7 @@ static const std::vector<PresetValue>& baseValues()
     static const std::vector<PresetValue> v {
         { "mode", 0 }, { "voices", 0 }, { "tone", 80 }, { "clarity", 50 }, { "dry", 0 }, { "fx", 80 }, { "retune", 0 }, { "humanize", 0 },
         { "transpose", 0 }, { "robot", 20 }, { "formant", 0 }, { "porta", 0 }, { "scoop", 0 }, { "rtype", 0 }, { "bend", 0 }, { "flex", 0 },
-        { "htype", 0 }, { "ctype", 0 }, { "i1", 6 }, { "i2", 8 }, { "i3", 4 }, { "i4", 0 },
+        { "htype", 0 }, { "ctype", 0 }, { "drive", 20 }, { "excite", 15 }, { "i1", 6 }, { "i2", 8 }, { "i3", 4 }, { "i4", 0 },
         { "v1level", 70 }, { "v1pan", -40 }, { "v1gender", 0 }, { "v1detune", 7 },  { "v1vib", 0 }, { "v1timing", 8 },
         { "v2level", 70 }, { "v2pan", 40 },  { "v2gender", 0 }, { "v2detune", -7 }, { "v2vib", 0 }, { "v2timing", 12 },
         { "v3level", 70 }, { "v3pan", -20 }, { "v3gender", 0 }, { "v3detune", 7 },  { "v3vib", 0 }, { "v3timing", 16 },
@@ -80,17 +82,17 @@ static const std::vector<Preset>& factoryPresets()
     static const std::vector<Preset> p {
         { "Init (padrao)", {} },
         // Harmonizador travado na escala, vozes abertas no estereo. Toque teclas MIDI para a voz seguir as notas.
-        { "Digital Love (estilo Vocalist)", { { "mode", 1 }, { "voices", 2 }, { "retune", 0 }, { "robot", 12 }, { "bend", 1 }, { "fx", 100 }, { "tone", 70 },
-            { "i1", 6 }, { "i2", 8 }, { "v1level", 50 }, { "v1pan", -60 }, { "v1detune", 5 }, { "v1timing", 10 },
-            { "v2level", 45 }, { "v2pan", 60 }, { "v2detune", -5 }, { "v2timing", 16 } } },
+        { "Digital Love (estilo Vocalist)", { { "mode", 1 }, { "voices", 2 }, { "retune", 0 }, { "robot", 55 }, { "bend", 1 }, { "fx", 100 }, { "tone", 75 }, { "clarity", 45 }, { "drive", 30 }, { "excite", 35 },
+            { "i1", 6 }, { "i2", 8 }, { "v1level", 36 }, { "v1pan", -60 }, { "v1detune", 5 }, { "v1timing", 10 },
+            { "v2level", 32 }, { "v2pan", 60 }, { "v2detune", -5 }, { "v2timing", 16 } } },
         // Vocoder LPC (estilo Talker), consoantes limpas
-        { "Harder Better (estilo Talker)", { { "mode", 0 }, { "rtype", 0 }, { "voices", 0 }, { "fx", 100 }, { "tone", 85 }, { "clarity", 60 } } },
+        { "Harder Better (estilo Talker)", { { "mode", 0 }, { "rtype", 0 }, { "voices", 0 }, { "fx", 100 }, { "tone", 90 }, { "clarity", 65 }, { "drive", 55 }, { "excite", 40 } } },
         // Auto-Tune audivel (Retune 30) e duas dobras discretas em unissono, bem baixinhas para nao "sujar" a voz
-        { "Fireflies (Auto-Tune suave)", { { "mode", 1 }, { "voices", 2 }, { "robot", 0 }, { "retune", 30 }, { "fx", 100 }, { "tone", 80 }, { "dry", 10 },
+        { "Fireflies (Auto-Tune suave)", { { "mode", 1 }, { "voices", 2 }, { "robot", 0 }, { "retune", 30 }, { "fx", 100 }, { "tone", 80 }, { "dry", 10 }, { "drive", 15 }, { "excite", 25 },
             { "i1", 5 }, { "i2", 5 }, { "v1level", 38 }, { "v1pan", -50 }, { "v1detune", 4 }, { "v1timing", 12 },
             { "v2level", 38 }, { "v2pan", 50 }, { "v2detune", -4 }, { "v2timing", 18 } } },
         // Harmonizador usado como correcao dura, com formant deslocado
-        { "Blue (estilo Eiffel 65)", { { "mode", 3 }, { "retune", 0 }, { "formant", 20 }, { "fx", 100 } } } };
+        { "Blue (estilo Eiffel 65)", { { "mode", 3 }, { "retune", 0 }, { "formant", 20 }, { "fx", 100 }, { "drive", 25 }, { "excite", 20 } } } };
     return p;
 }
 
@@ -104,7 +106,7 @@ public:
           params (*this, nullptr, "params", createLayout())
     {
         const char* ids[] = { "mode", "voices", "key", "scale", "tone", "clarity", "dry", "fx", "retune", "humanize",
-                              "transpose", "robot", "formant", "in", "out", "power", "i1", "i2", "i3", "i4", "porta", "scoop", "rtype", "bend", "flex", "htype", "ctype", "ref", "cents" };
+                              "transpose", "robot", "formant", "in", "out", "power", "i1", "i2", "i3", "i4", "porta", "scoop", "rtype", "bend", "flex", "htype", "ctype", "ref", "cents", "drive", "excite" };
         for (int i = 0; i < kCount; ++i) raw[i] = params.getRawParameterValue (ids[i]);   // buscados uma vez so
         const char* names[] = { "level", "pan", "gender", "detune", "vib", "timing" };
         for (int v = 0; v < 4; ++v)
@@ -154,6 +156,7 @@ public:
         c.formant = value (kFormant) * 0.01f;
         for (int i = 0; i < 4; ++i) c.interval[(size_t) i] = (int) value (kInt1 + i);
         c.cents = value (kCents);
+        c.drive = value (kDrive) * 0.01f;  c.excite = value (kExcite) * 0.01f;
         c.portamento = value (kPorta);  c.scoop = value (kScoop);
         c.robotType = (int) value (kRType);  c.stepped = value (kBend) > 0.5f;
         c.flex = value (kFlex) * 0.01f;  c.harmType = (int) value (kHType);  c.chordType = (int) value (kCType);
@@ -243,7 +246,7 @@ public:
 
 private:
     enum { kMode, kVoices, kKey, kScale, kTone, kClarity, kDry, kFx, kRetune, kHumanize, kTranspose,
-           kRobot, kFormant, kIn, kOut, kPower, kInt1, kInt2, kInt3, kInt4, kPorta, kScoop, kRType, kBend, kFlex, kHType, kCType, kRef, kCents, kCount };
+           kRobot, kFormant, kIn, kOut, kPower, kInt1, kInt2, kInt3, kInt4, kPorta, kScoop, kRType, kBend, kFlex, kHType, kCType, kRef, kCents, kDrive, kExcite, kCount };
     float value (int id) const { return raw[id]->load(); }
 
     digi::Engine engine;
