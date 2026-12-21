@@ -230,7 +230,7 @@ public:
     int getCurrentProgram() override { return currentProgram; }
     void setCurrentProgram (int index) override
     {
-        if (index < 0 || index >= getNumPrograms()) return;
+        if (index < 0 || index >= getNumPrograms() || index == currentProgram) return;
         currentProgram = index;
         auto apply = [this] (const PresetValue& v)
         { if (auto* p = params.getParameter (v.id)) p->setValueNotifyingHost (p->convertTo0to1 (v.value)); };
@@ -243,12 +243,17 @@ public:
 
     void getStateInformation (juce::MemoryBlock& data) override
     {
-        if (auto xml = params.copyState().createXml()) copyXmlToBinary (*xml, data);
+        auto state = params.copyState();
+        state.setProperty ("preset", currentProgram, nullptr);
+        if (auto xml = state.createXml()) copyXmlToBinary (*xml, data);
     }
     void setStateInformation (const void* data, int bytes) override
     {
         if (auto xml = getXmlFromBinary (data, bytes))
+        {
             params.replaceState (juce::ValueTree::fromXml (*xml));
+            currentProgram = juce::jlimit (0, getNumPrograms() - 1, xml->getIntAttribute ("preset", 0));
+        }
     }
 
     APVTS params;

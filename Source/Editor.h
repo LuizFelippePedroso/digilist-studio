@@ -77,6 +77,18 @@ public:
             addAndMakeVisible (s);
             extraLinks[k] = std::make_unique<APVTS::SliderAttachment> (p.params, extraIds[k], s);
         }
+        const char* timbre[6] = { "drive", "excite", "nasal", "comp", "delay", "reverb" };
+        for (int k = 0; k < 6; ++k)                                    // personalizacao do timbre
+        {
+            auto& s = sliders[22 + k];
+            s.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+            s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 46, 18);
+            addAndMakeVisible (s);
+            timbreLinks[k] = std::make_unique<APVTS::SliderAttachment> (p.params, timbre[k], s);
+        }
+        tabBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff00707c));
+        tabBtn.onClick = [this] { showTimbre = ! showTimbre; shownState = -1; updateVisibility(); };
+        addAndMakeVisible (tabBtn);
         selectVoice (0);
         updateVisibility();
         startTimerHz (20);
@@ -130,15 +142,23 @@ public:
             g.fillRoundedRectangle ((float) boxes[4 + i].getX() - 8, 436, (float) boxes[4 + i].getWidth() + 16, 60, 6);
             text (g, "INTERVALO VOZ " + juce::String (i + 1), boxes[4 + i].getX(), 442, boxes[4 + i].getWidth(), 18, 12, juce::Colours::silver);
         }
-        if (harmonies > 0)
+        const int py = panelTop();
+        const bool custom = sliders[22].isVisible();
+        g.setColour (juce::Colour (0xff141518));                       // editor de voz ou personalizacao
+        g.fillRoundedRectangle (48.0f, (float) py, 824.0f, 172.0f, 6.0f);
+        if (custom)
         {
-        g.setColour (juce::Colour (0xff141518));                       // editor de voz
-        g.fillRoundedRectangle (48.0f, 504.0f, 824.0f, 172.0f, 6.0f);
-        text (g, "EDITAR VOZ DE HARMONIA", 56, 508, 330, 14, 11, juce::Colours::silver);
-        text (g, "TIPO DE HARMONIA", 420, 508, 150, 14, 10, juce::Colours::silver);
-        if (boxes[11].isVisible()) text (g, "ACORDE", 590, 508, 150, 14, 10, juce::Colours::silver);
-        const char* voiceLabels[] = { "NIVEL", "PAN", "GENDER", "DETUNE", "VIBRATO", "TIMING" };
-        for (int k = 0; k < 6; ++k) text (g, voiceLabels[k], sliders[14 + k].getX(), sliders[14 + k].getY() - 18, 100, 16, 12, juce::Colours::white);
+            text (g, "PERSONALIZAR O TIMBRE", 56, py + 8, 200, 14, 11, juce::Colours::silver);
+            const char* names[] = { "SATURACAO", "HARMONICOS", "NASAL", "COMPRESSAO", "DELAY", "REVERB" };
+            for (int k = 0; k < 6; ++k) text (g, names[k], sliders[22 + k].getX(), py + 60, 100, 16, 12, juce::Colours::white);
+        }
+        else
+        {
+            text (g, "EDITAR VOZ DE HARMONIA", 56, py + 4, 330, 14, 11, juce::Colours::silver);
+            text (g, "TIPO DE HARMONIA", 420, py + 4, 150, 14, 10, juce::Colours::silver);
+            if (boxes[11].isVisible()) text (g, "ACORDE", 590, py + 4, 150, 14, 10, juce::Colours::silver);
+            const char* voiceLabels[] = { "NIVEL", "PAN", "GENDER", "DETUNE", "VIBRATO", "TIMING" };
+            for (int k = 0; k < 6; ++k) text (g, voiceLabels[k], sliders[14 + k].getX(), sliders[14 + k].getY() - 18, 100, 16, 12, juce::Colours::white);
         }
         const int top = tuningTop();
         if (sliders[20].isVisible())
@@ -186,6 +206,8 @@ public:
         boxes[10].setBounds (420, 526, 150, 26);
         boxes[11].setBounds (590, 526, 150, 26);
         for (int k = 0; k < 6; ++k) sliders[14 + k].setBounds (60 + k * 134, 582, 100, 90);
+        for (int k = 0; k < 6; ++k) sliders[22 + k].setBounds (60 + k * 134, panelTop() + 78, 100, 90);
+        tabBtn.setBounds (756, panelTop() + 22, 108, 26);
         sliders[13].setBounds (370, 254, 68, 92);
         sliders[20].setBounds (200, tuningTop() + 20, 70, 46);
         sliders[21].setBounds (450, tuningTop() + 20, 70, 46);
@@ -216,7 +238,8 @@ private:
         repaint (140, 90, 340, 142);
     }
 
-    int tuningTop() const { return harmonies > 0 ? 684 : 440; }
+    int tuningTop() const { return harmonies > 0 ? 684 : 620; }
+    int panelTop() const  { return harmonies > 0 ? 504 : 440; }
     int choiceOf (const char* id) const { return (int) processor.params.getRawParameterValue (id)->load(); }
 
     // Cada efeito mostra somente os controles que realmente mudam o som dele
@@ -227,13 +250,14 @@ private:
         const int voices = choiceOf ("voices");                      // 0 = Solo ... 3 = Quarteto
         const int h = (digital || harmony) ? voices : 0;             // quantas vozes de harmonia existem
         const int state = mode + 8 * (rtype + 2 * (htype + 4 * voices));
+        const bool custom = h == 0 || showTimbre;
         if (state == shownState) return;
         shownState = state;
         harmonies = h;
 
         const bool tuning = digital || harmony || pitch;
         const bool show[14] = { robo || digital, robo || digital, true, true, true, true,   // brilho, clareza, voz limpa, efeito, in, out
-                                tuning, tuning, digital || pitch,                           // retune, humanize, transpose
+                                tuning, tuning, robo || digital || pitch,                   // retune, humanize, transpose
                                 digital, digital || pitch || formant || (robo && rtype == 1), // robo, formant
                                 h > 0, h > 0, tuning };                                     // portamento, scoop, flex
         for (int i = 0; i < 14; ++i) sliders[i].setVisible (show[i]);
@@ -243,16 +267,19 @@ private:
         for (int i = 0; i < 4; ++i) boxes[4 + i].setVisible (i < h);
         boxes[8].setVisible (robo);
         boxes[9].setVisible (h > 0);
-        boxes[10].setVisible (h > 0);
-        boxes[11].setVisible (h > 0 && htype == 2);
+        boxes[10].setVisible (! custom);
+        boxes[11].setVisible (! custom && htype == 2);
 
         if (selectedVoice >= h) selectVoice (0);
-        for (int i = 0; i < 4; ++i) voiceBtn[i].setVisible (i < h);
-        for (int k = 0; k < 6; ++k) sliders[14 + k].setVisible (h > 0);
+        for (int i = 0; i < 4; ++i) voiceBtn[i].setVisible (! custom && i < h);
+        for (int k = 0; k < 6; ++k) sliders[14 + k].setVisible (! custom);
+        for (int k = 0; k < 6; ++k) sliders[22 + k].setVisible (custom);
+        tabBtn.setVisible (h > 0);
+        tabBtn.setButtonText (showTimbre ? "VER VOZES" : "PERSONALIZAR");
         sliders[20].setVisible (! formant);
-        sliders[21].setVisible (digital || pitch);
+        sliders[21].setVisible (robo || digital || pitch);
 
-        const int height = formant ? 450 : tuningTop() + 86;
+        const int height = formant ? 630 : tuningTop() + 86;
         if (getHeight() != height || getWidth() != 920) setSize (920, height);
         else resized();
         repaint();
@@ -280,7 +307,10 @@ private:
     RackLook look;
     DigiListProcessor& processor;
     juce::ComboBox boxes[12];
-    juce::Slider sliders[22];
+    juce::Slider sliders[28];
+    juce::TextButton tabBtn;
+    bool showTimbre = false;
+    std::unique_ptr<APVTS::SliderAttachment> timbreLinks[6];
     juce::TextButton power;
     std::unique_ptr<APVTS::ComboBoxAttachment> boxLinks[12];
     std::unique_ptr<APVTS::SliderAttachment> sliderLinks[14];

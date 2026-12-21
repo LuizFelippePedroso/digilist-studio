@@ -73,7 +73,7 @@ public:
 
     void set (const Controls& c)
     {
-        dirty = dirty || c.voices != ctl.voices || c.key != ctl.key || c.scale != ctl.scale;
+        dirty = dirty || c.transpose != ctl.transpose || c.cents != ctl.cents || c.voices != ctl.voices || c.key != ctl.key || c.scale != ctl.scale;
         if (c.key != ctl.key) hist = {};
         ctl = c;
         harmony.setSpeed (1.0f - c.retune);        // retune 0 = trava na hora (efeito estalado)
@@ -307,7 +307,7 @@ private:
             const int steps[] = { 0, 2, 4, -100 };
             const int voices = played > 0 ? played : ctl.voices;
             for (int v = 0; v < voices; ++v)
-                robotCarrier.setNote (v, midiToHz ((float) (played > 0 ? play[(size_t) v] : harmonyNote (held, effectiveKey(), effectiveScale(), steps[v]))));
+                robotCarrier.setNote (v, midiToHz ((float) (played > 0 ? play[(size_t) v] : harmonyNote (held, effectiveKey(), effectiveScale(), steps[v]) + ctl.transpose + ctl.cents * 0.01f)));
             robotCarrier.setCount (voices);
         }
         hang = voicedNow ? (int) (rate * 0.12f) : std::max (0, hang - 1);
